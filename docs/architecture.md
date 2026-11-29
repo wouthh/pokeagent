@@ -240,9 +240,9 @@ and `gen2_crystal_map_names.txt` hold only pret's map constant names.
   day and the landmark name of each map, which comes from the ROM's own map header rows. Wrong: the Pokédex flags
   (every species reads owned at the start while seen is 1 and then counts up) and the map group and number (`1:1` on
   every map). So `state` reports `dex_known` False with no counts (as on a Gen 1 hack) on any ROM that is not a known
-  dump and owns a species it has not seen, and `map_id` becomes the map header's ROM address (`bank << 16 | pointer`,
-  from `wMapAttributes`) as soon as one id is seen on two maps (the first state of a game still says `1:1`; known
-  dumps never switch). Badges beyond 0 were not exercised.
+  dump and owns a species it has not seen, and `map_id` is the map header's ROM address (`bank << 16 | pointer`, from
+  `wMapAttributes`) on every ROM that is not a known dump, from the first state (known dumps keep `group << 8 |
+  number`; no session history decides it, so ids are stable across resumes and restarts). Badges beyond 0 were not exercised.
 - **Core.** `{"sameboy_model": "Game Boy Color", "sameboy_rtc": "accurate"}` for all three (Crystal is colour-only; the
   accurate clock keeps checkpoints and fixtures deterministic). A game started from a `--sav` has no `.rtc` file: the
   clock starts at a fixed Sunday morning on emulated time and Continue shows no clock prompt (checked for Gold and
@@ -920,8 +920,8 @@ From throwaway spikes on 2026-11-27 (Fedora 44 x86_64, bwrap 0.12.0, Claude CLI 
   adds species, items, moves or types is named in full; Gold, Silver, Crystal and Crystal Clear still read exactly the
   vanilla counts. The probes' bounds follow the ROM. Crystal Clear was played live: its Pokédex flags and map
   group/number differ from Crystal's, so a ROM that is not a known dump reports the Pokédex unknown when owned is not a
-  subset of seen (sound here: the game sets both together) and names a map by its header's ROM address once
-  group/number are seen repeating. Ruled out: a Crystal Clear entry, a sha1 gate, and showing addresses that could not
+  subset of seen (sound here: the game sets both together) and names a map by its header's ROM address
+  (always, on any ROM that is not a known dump). Ruled out: a Crystal Clear entry, a sha1 gate, and showing addresses that could not
   be checked. The Spaceworld demo (issue #50) and Japanese Green are untouched.
 - **2026-11-29: Gen 2 uses the emulated clock.** Wout wants checkpoints, validation states and fixtures deterministic,
   so the SameBoy core runs with `sameboy_rtc: accurate`: the in-game clock follows emulated time, not the host's. A

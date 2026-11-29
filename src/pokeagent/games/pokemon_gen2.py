@@ -282,8 +282,6 @@ class Gen2(Gen1):
         names = [f"TM{n:02d}" for n in range(1, 51)] + [f"HM{n:02d}" for n in range(1, 8)]
         self.tm_items = [self.items.index(n) + 1 for n in names] if all(n in self.items for n in names) else []
         self._areas: dict = {}
-        self._ids: dict[int, int] = {}  # map id -> the map header's address, seen while a game runs
-        self.ids_track = True  # False once one id is seen on two maps: the ROM does not keep group and number
 
     def _set_base(self, crystal: bool) -> None:
         """Select what depends on the base game: the RAM layout, the save layout and the map names."""
@@ -324,13 +322,12 @@ class Gen2(Gen1):
         return f"{area + ' ' if area else ''}(map {ids})"
 
     def _map_id(self, emu: Emulator, group_number: int) -> int:
-        """`group << 8 | number`, unless this ROM is seen to give two maps one id (Crystal Clear reads 1:1 on every
-        map): then the id is the ROM address of the map's header (bank << 16 | pointer), which names one map."""
+        """`group << 8 | number` on a known dump. Any other ROM may not keep them (Crystal Clear reads 1:1 on every
+        map), so its id is the ROM address of the map's header (bank << 16 | pointer), which names one map."""
+        if self.known:
+            return group_number
         header = emu.read(self.ram.MAP_ATTRIBUTES, 5)
-        key = header[0] << 16 | int.from_bytes(header[3:5], "little")
-        if self.layout_checked and not self.known and self._ids.setdefault(group_number, key) != key:
-            self.ids_track = False
-        return group_number if self.ids_track else key
+        return header[0] << 16 | int.from_bytes(header[3:5], "little")
 
     def _area(self, attributes: bytes) -> str:
         """The landmark name of the map whose attribute pointer is (bank, address): the map's row in the ROM's map
