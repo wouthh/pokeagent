@@ -327,6 +327,8 @@ def test_plain_pokemon_are_read_only_when_their_data_is_plausible():
     assert decode_mon(bytes(raw)) is None  # a checksum that fails, and no ROM limits to judge the plain data by
     assert decode_mon(bytes(raw), (100, 100, 100))["moves"][:2] == [33, 39]
     assert decode_mon(bytes(raw), (5, 100, 100)) is None  # a species the ROM does not name
+    raw[8:18] = tables.encode("CHARMANDER")[:10]  # a nickname filling all ten bytes has no terminator
+    assert decode_mon(bytes(raw), (100, 100, 100))["moves"][:2] == [33, 39]
 
 
 def test_the_bag_table_and_the_layout_are_found_by_their_shape():
