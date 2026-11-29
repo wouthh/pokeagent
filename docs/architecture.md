@@ -273,7 +273,7 @@ and `gen2_crystal_map_names.txt` hold only pret's map constant names.
 - **Save:** bank 1, check value 99 at 0xA008, the data from 0xA009, its 16-bit little-endian sum, check value 127.
   Gold/Silver: data ends at 0xAD68, checksum 0xAD69, check value 0xAD6B. Crystal: data ends at 0xAB82, checksum 0xAD0D,
   check value 0xAD0F.
-- **Default objective:** the Hall of Fame map (group 16, map 8, id 0x1008) after the Elite Four, as in Gen 1. Defeating
+- **Default objective:** the Hall of Fame map (group 16, map 8) after the Elite Four, tested through a `hall_of_fame` observation read from the real group and number, so it holds on hacks whose `map_id` is a ROM address. Defeating
   Red at Mt. Silver is a custom objective.
 
 ## Play loop *(implemented, phase 4)*
