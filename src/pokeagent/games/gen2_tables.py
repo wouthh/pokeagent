@@ -14,7 +14,7 @@ placeholder, which is not an item) and the types the pointer table's entries tha
 import re
 from functools import cache
 
-from pokeagent.games.gen1_tables import Where, _file_offset, _type_pointers, where
+from pokeagent.games.gen1_tables import _MAX_TYPES, Where, _file_offset, where
 
 _LETTERS = {chr(65 + i): 0x80 + i for i in range(26)} | {chr(97 + i): 0xA0 + i for i in range(26)}
 _CHARS = _LETTERS | {" ": 0x7F, "é": 0xEA, "♂": 0xEF, "♀": 0xF5, ".": 0xE8, "-": 0xE3, "'": 0xE0, "?": 0xE6}
@@ -33,6 +33,25 @@ _PERMISSIONS = bytes.fromhex("000000000000000f000000000000000f00001f00001f000000
 # Landmarks: entry 0 (the "special" landmark) is x, y = 0, 0; entry 1 is New Bark Town at 0x94, 0x74; each ends with the
 # name pointer (a bank-local address)
 _LANDMARKS = re.compile(rb"\x00\x00.[\x40-\x7f]\x94\x74.[\x40-\x7f]", re.S)
+
+
+def _type_pointers(rom: bytes, at: int, bank: int) -> list[int]:
+    """The bank-local pointers of the type table at `at` that lead to a name (a blank one too, any glyph a hack uses),
+    up to the first that does not; a trailing blank slot is no type."""
+    out = []
+    while (
+        len(out) < _MAX_TYPES
+        and (p := int.from_bytes(rom[at + 2 * len(out) : at + 2 * len(out) + 2], "little")) < 0x8000
+        and not (bank and p < 0x4000)
+    ):
+        o = _file_offset(bank, p)
+        end = rom.find(b"\x50", o, o + 15)
+        if end < o or (end > o and min(rom[o:end]) < 0x30):
+            break
+        out.append(p)
+    while out and rom[_file_offset(bank, out[-1])] == 0x50:
+        out.pop()
+    return out
 
 
 def _enc(text: str) -> bytes:
