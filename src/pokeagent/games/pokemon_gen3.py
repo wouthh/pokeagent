@@ -686,8 +686,8 @@ class Gen3:
         objects = gen3_layout.find_objects(ewram, x, y)
         avatar = objects and objects + base.AVATAR - base.OBJECTS
         at, gender = avatar and avatar - 0x02000000, ewram[sb2 - 0x02000000 + 8]
-        if avatar and not (ewram[at] and ewram[at + 7] == gender):
-            avatar = None  # the avatar's flags are set and its gender is the player's
+        if avatar and not (0 <= at <= len(ewram) - 8 and ewram[at] and ewram[at + 7] == gender):
+            avatar = None  # inside EWRAM (the family's offset may cross RAM regions), flags set, the player's gender
         key = gen3_layout.find_key(ewram, sb1, sb2, base.MONEY)
         found = dict(
             SB1=blocks[0], SB2=blocks[1], SB_POINTERS=True, MAP_HEADER=header[0], MAP_LAYOUT=backup, KEY=key,
