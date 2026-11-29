@@ -5,12 +5,16 @@ item names are the 0x50-terminated strings that start with POUND and MASTER BALL
 the little-endian pointers to NORMAL, FIGHTING and FLYING, the base data is the run of 32-byte records whose first byte
 counts 1, 2, 3 and so on (the Pokédex number), the collision permission table is recognised by its first 32 bytes and
 the landmark table by its first two entries. A ROM where any of them is missing is not an English Gen 2 game.
+
+The vanilla sizes are only minimums. `table_counts` reads each count from the ROM: the species are the base data's
+numbered run, the moves and items the strings that run on from the first name (the item list's unused slots repeat one
+placeholder, which is not an item) and the types the pointer table that ends where its first name begins.
 """
 
 import re
 from functools import cache
 
-from pokeagent.games.gen1_tables import Where, where
+from pokeagent.games.gen1_tables import Where, _file_offset, where
 
 _LETTERS = {chr(65 + i): 0x80 + i for i in range(26)} | {chr(97 + i): 0xA0 + i for i in range(26)}
 _CHARS = _LETTERS | {" ": 0x7F, "é": 0xEA, "♂": 0xEF, "♀": 0xF5, ".": 0xE8, "-": 0xE3, "'": 0xE0, "?": 0xE6}
@@ -20,6 +24,8 @@ _TEXT = bytes(sorted({*_CHARS.values(), 0x54, 0xE1, 0xE2, 0x74, 0x9A, 0x9B, 0x9C
 _CLASS = bytes(ord("T") if b in _TEXT else ord("P") if b == 0x50 else ord("x") for b in range(256))
 _RECORD = "(?:T{10}|" + "|".join(f"T{{{n}}}P{{{10 - n}}}" for n in range(1, 10)) + ")"
 SPECIES_COUNT, ITEM_COUNT, MOVE_COUNT, TYPE_COUNT, BASE_SIZE = 251, 249, 251, 0x1C, 32
+EGG = 0xFD  # the species byte of an Egg: a species list cannot reach it
+_MAX_ID = 255  # an item or move ID is one byte
 _SPECIES_RUN = re.compile(f"(?:{_RECORD}){{{SPECIES_COUNT}}}".encode())
 # CollisionPermissionTable: 256 bytes, walls at 7 and 0xF, talk-walls (cut trees, counters) at 0x12 and 0x15 and so on
 _PERMISSIONS = bytes.fromhex("000000000000000f000000000000000f00001f00001f000000001f00001f0000")
@@ -32,19 +38,30 @@ def _enc(text: str) -> bytes:
     return bytes(_CHARS[c] for c in text)
 
 
-def _strings(rom: bytes, start: int, count: int) -> bool:
-    """True when `count` 0x50-terminated strings (1-14 bytes, no control codes: hacks add glyphs) follow `start`."""
-    for _ in range(count):
+def _strings(rom: bytes, start: int) -> list[bytes]:
+    """The 0x50-terminated strings (1-14 bytes, no control codes: hacks add glyphs) that run on from `start`."""
+    out = []
+    while len(out) < _MAX_ID:
         end = rom.find(b"\x50", start, start + 15)
         if end <= start or min(rom[start:end]) < 0x30:
-            return False
+            break
+        out.append(rom[start:end])
         start = end + 1
-    return True
+    return out
+
+
+def _item_names(rom: bytes, start: int) -> list[bytes]:
+    """The item names: the unused IDs at the end of the list share one placeholder name, which is not an item."""
+    items = _strings(rom, start)
+    n = len(items)
+    while n > 1 and items[n - 1] == items[n - 2]:
+        n -= 1
+    return items[: n - (n < len(items))]
 
 
 def _name_list(rom: bytes, first: str, count: int) -> int | None:
     for m in re.finditer(re.escape(_enc(first) + b"\x50"), rom):
-        if _strings(rom, m.start(), count):
+        if len(_strings(rom, m.start())) >= count:
             return m.start()
     return None
 
@@ -60,15 +77,16 @@ def _types(rom: bytes) -> int | None:
     return None
 
 
+def _base_run(rom: bytes, at: int) -> int:
+    """How many 32-byte records from `at` are numbered 1, 2, 3, ... (the Pokédex number is each one's first byte)."""
+    n = 0
+    while n < EGG - 1 and at + (n + 1) * BASE_SIZE <= len(rom) and rom[at + n * BASE_SIZE] == n + 1:
+        n += 1
+    return n
+
+
 def _base_data(rom: bytes) -> int | None:
-    """The 32-byte records of every species, whose first byte is the Pokédex number (1, 2, 3, ...)."""
-    for m in re.finditer(rb"\x01", rom):
-        at = m.start()
-        if at + SPECIES_COUNT * BASE_SIZE <= len(rom) and all(
-            rom[at + i * BASE_SIZE] == i + 1 for i in range(SPECIES_COUNT)
-        ):
-            return at
-    return None
+    return next((m.start() for m in re.finditer(rb"\x01", rom) if _base_run(rom, m.start()) >= SPECIES_COUNT), None)
 
 
 @cache
@@ -86,3 +104,20 @@ def find_tables(rom: bytes) -> dict[str, Where] | None:
         "landmarks": landmarks and landmarks.start(),
     }
     return None if any(v is None for v in found.values()) else {k: where(v) for k, v in found.items()}
+
+
+@cache
+def table_counts(rom: bytes) -> dict[str, int]:
+    """How many species, items, moves and types the ROM has, each read to the end of its own table."""
+    found = find_tables(rom)
+    if found is None:
+        raise ValueError("not an English Gen 2 game")
+    at = {k: _file_offset(*v) for k, v in found.items()}
+    names = _SPECIES_RUN.match(rom.translate(_CLASS), at["species"])
+    first = int.from_bytes(rom[at["types"] : at["types"] + 2], "little")  # the names follow the pointer table
+    return {
+        "species": min(_base_run(rom, at["base_data"]), len(names.group()) // 10),
+        "items": len(_item_names(rom, at["items"])),
+        "moves": len(_strings(rom, at["moves"])),
+        "types": (first - found["types"][1]) // 2,
+    }
