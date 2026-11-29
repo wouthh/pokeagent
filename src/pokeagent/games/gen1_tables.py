@@ -195,9 +195,13 @@ def map_locations(rom: bytes) -> tuple[list[int | None], list[tuple[int, int]]] 
         outdoor = []
         for k in range(1, 0x100):  # the outdoor table ends where the indoor one starts
             p = at + 3 * k - 3
-            if rom[p + 2] & 0xC0 != 0x40:
+            if p + 3 > len(rom) or rom[p + 2] & 0xC0 != 0x40:
                 break
             outdoor.append(_name_at(rom, bank, int.from_bytes(rom[p + 1 : p + 3], "little")))
             if k >= 30 and (indoor := _indoor(rom, bank, p + 3)):
-                return outdoor, indoor
+                # the start is only certain where the bank's code loads it (`ld hl, start`): a stray entry-shaped
+                # run before the real table would otherwise shift every outdoor map ID
+                ref = b"\x21" + (0x4000 + at % 0x4000).to_bytes(2, "little")
+                if ref in rom[bank * 0x4000 : bank * 0x4000 + 0x4000]:
+                    return outdoor, indoor
     return None
