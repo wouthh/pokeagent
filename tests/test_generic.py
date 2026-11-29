@@ -65,11 +65,6 @@ def test_identify_falls_back_to_the_generic_adapter_and_names_the_game_from_its_
         identify(b"not a game")
 
 
-def test_hacks_the_pokemon_adapters_refuse_go_to_the_generic_one(find_rom):
-    for name in ("03 Pokemon_ROWE.gba", "04 Pokemon Radical Red 3.0.2.gba"):
-        assert type(identify(find_rom(name).read_bytes())) is Generic  # hacks the Gen 3 tables cannot read
-
-
 def test_a_frame_is_judged_coarsely():
     screen = Image.new("RGB", (160, 144), (100, 100, 100))
     ImageDraw.Draw(screen).rectangle((0, 0, 159, 40), fill=(30, 30, 30))

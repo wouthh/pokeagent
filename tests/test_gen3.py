@@ -9,8 +9,8 @@ import pytest
 
 from pokeagent.emulator.client import Emulator
 from pokeagent.emulator.cores import core_path
+from pokeagent.games import gen3_layout, identify
 from pokeagent.games import gen3_tables as tables
-from pokeagent.games import identify
 from pokeagent.games.pokemon_gen1 import Gen1
 from pokeagent.games.pokemon_gen3 import (
     LAYOUTS,
@@ -24,6 +24,7 @@ from pokeagent.games.pokemon_gen3 import (
     decode_money,
     decode_quantity,
     exit_warps,
+    find_pockets,
     flag,
     layout_problems,
     load_map_names,
@@ -289,9 +290,67 @@ def test_the_starters_differ_by_family(gba):
     assert {kanto.species_name(i) for i in kanto.STARTERS} == {"BULBASAUR", "CHARMANDER", "SQUIRTLE"}
 
 
-def test_hacks_with_moved_names_are_not_gen_3_games(find_rom):
-    for name in ("03 Pokemon_ROWE.gba", "04 Pokemon Radical Red 3.0.2.gba"):
-        assert not Gen3.recognises(find_rom(name).read_bytes())  # the generic adapter takes them (test_generic.py)
+def test_hacks_with_title_case_names_and_moved_tables_are_read_from_the_rom(find_rom):
+    rr = identify(find_rom("04 Pokemon Radical Red 3.0.2.gba").read_bytes())
+    rowe = identify(find_rom("03 Pokemon_ROWE.gba").read_bytes())
+    assert isinstance(rr, Gen3) and isinstance(rowe, Gen3) and not rr.known and not rowe.known
+    assert (rr.family, rowe.family) == ("frlg", "e")
+    assert rr.species_name(1) == "Bulbasaur" and len(rr.species) >= 1314 and rr.found["strides"]["moves"] == 17
+    assert rr.move_name(1) == "Pound" and "Potion" in rr.items and len(rr.items) > 700  # not the vanilla copies
+    assert rowe.found["strides"]["items"] == 48 and rowe.found["strides"]["stats"] == 36
+    assert rowe.found["ability_at"] == (24, 2) and "Potion" in rowe.items
+
+
+def test_the_longest_table_wins_over_a_vanilla_copy_and_case_is_folded():
+    rom = bytearray(0x2000)
+    for base, names in ((0x100, ("BULBASAUR", "IVYSAUR")), (0x800, ("Bulbasaur", "Ivysaur", "Venusaur", "Charmander"))):
+        for i, name in enumerate(("?????", *names)):
+            rom[base + 11 * i : base + 11 * (i + 1)] = tables.encode(name).ljust(11, b"\xff")
+    found = tables.find_names(bytes(rom), "BULBASAUR", "IVYSAUR", 1, 2, range(11, 12))
+    assert found == (0x800, 11, 5)
+    assert tables.find_names(bytes(rom), "BULBASAUR", "IVYSAUR", 1, 6, range(11, 12)) is None  # shorter than the game's
+
+
+def test_plain_pokemon_are_read_only_when_their_data_is_plausible():
+    raw = bytearray(make_mon(good_checksum=False))
+    plain = b"".join(
+        (
+            struct.pack("<HHIBBH", 7, 0, 135, 0, 70, 0),
+            struct.pack("<4H4B", 33, 39, 0, 0, 35, 30, 0, 0),
+            bytes(12),
+            bytes(12),
+        )
+    )
+    raw[0x20:0x50], raw[0x1C:0x1E] = plain, bytes(2)
+    raw[8:18] = tables.encode("SHELL").ljust(10, b"\xff")
+    raw[0x54:0x5A] = struct.pack("<BBHH", 5, 0, 20, 20)
+    assert decode_mon(bytes(raw)) is None  # a checksum that fails, and no ROM limits to judge the plain data by
+    assert decode_mon(bytes(raw), (100, 100, 100))["moves"][:2] == [33, 39]
+    assert decode_mon(bytes(raw), (5, 100, 100)) is None  # a species the ROM does not name
+
+
+def test_the_bag_table_and_the_layout_are_found_by_their_shape():
+    ewram = bytearray(0x40000)
+    for i, (where, size) in enumerate(((0x1000, 5), (0x2000, 6), (0x3000, 7), (0x4000, 8), (0x5000, 9))):
+        struct.pack_into("<IHH", ewram, 0x100 + 8 * i, 0x02000000 + where, size, 0)
+    assert find_pockets(bytes(ewram), 10) == [
+        (0x02000000 + w, n) for w, n in ((0x1000, 5), (0x2000, 6), (0x3000, 7), (0x4000, 8), (0x5000, 9))
+    ]
+    struct.pack_into("<HH", ewram, 0x1000, 11, 1)  # an item the ROM does not name
+    assert find_pockets(bytes(ewram), 10) is None
+    rom = bytearray(0x1000)
+    struct.pack_into("<ii", rom, 0x40, 10, 12)  # a layout 10 wide and 12 high in the ROM
+    ewram = bytearray(0x40000)
+    struct.pack_into("<4I", ewram, 0x800, 0x08000040, 0x08000100, 0x08000200, 0)
+    assert gen3_layout.find_header(bytes(ewram), bytes(rom)) == (0x02000800, 10, 12)
+    iwram = bytearray(0x8000)
+    struct.pack_into("<iiI", iwram, 0x100, 25, 26, 0x02030000)
+    assert gen3_layout.find_backup_layout(bytes(iwram), 10, 12) == 0x03000100
+    assert gen3_layout.find_backup_layout(bytes(iwram), 10, 13) is None
+    ewram[0x2000:0x2010] = tables.encode("ASH").ljust(8, b"\xff") + bytes([1]) + bytes(7)  # block 2: name, gender
+    struct.pack_into("<hh", ewram, 0x3000, 4, 5)  # block 1: a position inside the map
+    struct.pack_into("<II", iwram, 0x200, 0x02003000, 0x02002000)  # in the reverse order of the other games' pair
+    assert gen3_layout.find_blocks(bytes(iwram), bytes(ewram), 10, 12) == (0x03000200, 0x03000204)
 
 
 @pytest.fixture(scope="module", params=ROM_NAMES)

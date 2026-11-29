@@ -100,24 +100,23 @@ def find_key(ewram: bytes, sb1: int, sb2: int, money: int, limit: int = 0x1000) 
 
 
 def find_party(ewram: bytes, decode, name: bytes, trainer_id: bytes) -> tuple[int, int] | None:
-    """(`gPlayerParty`, `gPlayerPartyCount`): 100-byte Pokémon that `decode` reads, the first caught by this player (its
-    trainer ID and the name of its trainer are the player's), as many as the count byte just before the array says
-    (padding of up to 3 bytes), the rest of the six slots empty. The enemy party is the same shape but its
-    trainer is someone else, which is how the two are told apart."""
+    """(`gPlayerParty`, `gPlayerPartyCount`): 100-byte Pokémon that `decode` reads (truthy), the first caught by this player (its
+    trainer ID and the name of its trainer are the player's), as many as the count byte up to 4 bytes before the array
+    says, and no Pokémon in the slot after them. The enemy party has the same shape but another trainer."""
+
+    def mon(at: int) -> bool:
+        return bool(decode(ewram[at : at + 100]))
+
     for at in range(4, len(ewram) - 600, 4):
-        mon = ewram[at : at + 100]
-        if mon[4:8] != trainer_id or mon[0x14 : 0x14 + len(name)] != name or not decode(mon):
+        first = ewram[at : at + 100]
+        if first[4:8] != trainer_id or first[0x14 : 0x14 + len(name)] != name or not mon(at):
             continue
-        count = next(
-            (
-                n
-                for n in range(1, 7)
-                if not any(ewram[at + 100 * n : at + 600]) and decode(ewram[at + 100 * (n - 1) : at + 100 * n])
-            ),
-            0,
-        )
-        if count and all(decode(ewram[at + 100 * i : at + 100 * (i + 1)]) for i in range(count)):
-            slot = next((at - back for back in range(1, 5) if ewram[at - back] == count), None)
-            if slot is not None:
-                return EWRAM + at, EWRAM + slot
+        for back in range(1, 5):
+            count = ewram[at - back]
+            if (
+                1 <= count <= 6
+                and all(mon(at + 100 * i) for i in range(count))
+                and (count == 6 or not mon(at + 100 * count))
+            ):
+                return EWRAM + at, EWRAM + at - back
     return None
