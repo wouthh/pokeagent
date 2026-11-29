@@ -118,7 +118,7 @@ def _types(rom: bytes) -> int | None:
     for m in re.finditer(re.escape(names[0]), folded):
         bank, addr = where(m.start())
         start = bank * 0x4000 if bank else 0
-        at = folded.find(addr.to_bytes(2, "little"), start, start + 0x4000)
+        at = rom.find(addr.to_bytes(2, "little"), start, start + 0x4000)
         while 0 <= at < start + 0x4000 - 4:
             nxt = [int.from_bytes(rom[at + 2 * i : at + 2 * i + 2], "little") for i in (1, 2)]
             if all(
@@ -126,7 +126,7 @@ def _types(rom: bytes) -> int | None:
                 for p, n in zip(nxt, names[1:], strict=True)
             ):
                 return at
-            at = folded.find(addr.to_bytes(2, "little"), at + 1, start + 0x4000)
+            at = rom.find(addr.to_bytes(2, "little"), at + 1, start + 0x4000)
     return None
 
 
