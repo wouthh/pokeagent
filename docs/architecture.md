@@ -123,7 +123,7 @@ read from the user's ROM at runtime, so no game text is stored in the repository
 - **Map names and Pokédex on a ROM that is not a known dump.** The pret map names and Red's Pokédex flag addresses
   belong to the known dumps (`ROMS`); on a hack they can be wrong (Brown's first town is not Viridian City, and its
   Pokédex flags are elsewhere). `gen1_tables.map_locations` finds the Town Map's location tables by their shape (a
-  3-byte entry per outdoor map ID, then 4-byte entries naming indoor maps up to a last map ID, ended by 0xFF; a hack may
+  3-byte entry per outdoor map ID, then 4-byte entries naming indoor maps below a map ID bound, ended by 0xFF; a hack may
   leave an outdoor pointer unused or blank), and a hack's map reads "<location> (map 0x01)", or "map 0x01" with no
   name. Its Pokédex is reported as unknown (`dex_known` False, counts 0, so the milestone and `progress_score` never
   use unverified bytes) and the state text says so.

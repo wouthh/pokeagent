@@ -172,7 +172,7 @@ def _name_at(rom: bytes, bank: int, addr: int) -> int | None:
 
 
 def _indoor(rom: bytes, bank: int, p: int) -> list[tuple[int, int]] | None:
-    """The 4-byte entries (last map ID, position, name pointer) from `p`, ascending and ended by 0xFF, or None."""
+    """The 4-byte entries (map ID bound, position, name pointer) from `p`, ascending and ended by 0xFF, or None."""
     entries, last = [], -1
     while len(rom) > p + 4 and rom[p] > last and rom[p] != 0xFF:
         if (n := _name_at(rom, bank, int.from_bytes(rom[p + 2 : p + 4], "little"))) is None:
@@ -187,7 +187,7 @@ def map_locations(rom: bytes) -> tuple[list[int | None], list[tuple[int, int]]] 
     """The Town Map's location names, which the engine keeps in two tables of one bank: one 3-byte entry (position,
     name pointer) per outdoor map ID (a hack may leave a pointer unused), then 4-byte entries (last map ID, position,
     name pointer) that name the indoor maps up to that ID, ended by 0xFF. Returns (name offsets by outdoor map ID,
-    [(last map ID, name offset)]), found by that shape, or None."""
+    [(map ID bound, name offset)]), found by that shape, or None."""
     for at in range(0x4000, len(rom) - 0x100):
         bank = at // 0x4000
         if rom[at + 2] & 0xC0 != 0x40:  # the first pointer may be unused too: it still holds map ID 0
