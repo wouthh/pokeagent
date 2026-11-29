@@ -292,3 +292,11 @@ def test_a_type_pointer_whose_low_byte_is_a_letter_is_still_found():
     for i, at in enumerate(strings.values()):
         rom[0x6000 + 2 * i : 0x6000 + 2 * i + 2] = at.to_bytes(2, "little")
     assert gen1_tables._types(bytes(rom)) == 0x6000
+
+
+def test_an_indoor_boundary_map_id_belongs_to_the_next_location():
+    rom = bytearray(_town_map_rom())
+    rom[0x4100 + 3 * 34 + 4 + 2 : 0x4100 + 3 * 34 + 4 + 4] = (0x5020).to_bytes(2, "little")  # entry 1: Beta City
+    adapter = Gen1.__new__(Gen1)
+    adapter.known, adapter.rom = False, bytes(rom)
+    assert adapter.map_name(39) == "Alpha Town (map 0x27)" and adapter.map_name(40) == "Beta City (map 0x28)"

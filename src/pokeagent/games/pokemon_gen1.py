@@ -382,7 +382,7 @@ class Gen1:
         if self.known:
             return self.map_names[map_id] if map_id < len(self.map_names) else f"map {map_id:#04x}"
         outdoor, indoor = map_locations(self.rom) or ([], [])
-        at = outdoor[map_id] if map_id < len(outdoor) else next((n for last, n in indoor if map_id <= last), None)
+        at = outdoor[map_id] if map_id < len(outdoor) else next((n for bound, n in indoor if map_id < bound), None)
         name = self._names(where(at), 1)[0] if at else ""
         return f"{name.strip()} (map {map_id:#04x})" if name.strip() else f"map {map_id:#04x}"
 
