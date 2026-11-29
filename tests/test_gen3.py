@@ -635,3 +635,16 @@ def test_find_party_allows_stale_pokemon_after_the_counted_members():
         bytes(ewram), lambda raw: raw[4:8] == b"\x01\x02\x03\x04", b"ABCDEFG\xff", b"\x01\x02\x03\x04"
     )
     assert found == (gen3_layout.EWRAM + 0x100, gen3_layout.EWRAM + 0xFF)
+
+
+def test_discovery_leaves_an_avatar_outside_ewram_unavailable(monkeypatch):
+    adapter = stub_adapter("rs")  # Ruby's OBJECTS is in IWRAM, its AVATAR in EWRAM: the offset does not transfer
+    sb1, sb2 = 0x02025A20, 0x02024A74
+    monkeypatch.setattr(gen3_layout, "find_header", lambda ewram, rom: (0x02030000, 1, 2))
+    monkeypatch.setattr(gen3_layout, "find_backup_layout", lambda *a: 0x03005000)
+    monkeypatch.setattr(gen3_layout, "find_blocks", lambda *a: (0x03004B7C, 0x03004B80))
+    monkeypatch.setattr(gen3_layout, "find_objects", lambda ewram, x, y: 0x02031000)
+    monkeypatch.setattr(gen3_layout, "find_key", lambda *a: None)
+    monkeypatch.setattr(gen3_layout, "find_main", lambda *a: None)
+    emu = StubEmu(**{"x3000000": bytes(0x4B7C) + struct.pack("<II", sb1, sb2)})
+    assert adapter._discover(emu) and adapter.layout.AVATAR is None
