@@ -202,3 +202,33 @@ def test_brown_is_recognised_by_its_contents_and_names_everything_it_has(find_ro
 @pytest.mark.parametrize("name", ["Pokemon Red.gb", "Pokemon Yellow.gbc", "01 Pokemon Blue Kaizo Version.gb"])
 def test_vanilla_engine_dumps_keep_their_vanilla_counts(find_rom, name):
     assert table_counts(find_rom(name).read_bytes()) == {"species": 190, "items": 97, "moves": 165, "types": 27}
+
+
+def test_the_town_map_tables_name_outdoor_and_indoor_maps_even_with_an_unused_pointer():
+    rom = bytearray(b"\xff" * 0x10000)  # bank 1 is 0x4000-0x7FFF; a bank-local pointer is its file offset here
+    names = {0x5000 + 0x20 * i: n for i, n in enumerate(["Alpha Town", "Beta City", "", "Gamma Route"])}
+    for at, n in names.items():
+        rom[at : at + len(n) + 1] = _text(n)
+    table = 0x4100
+    pointers = [0x5000, 0x5020, 0x7F00 + 0x50 * 0, 0x5040] + [0x5060] * 30  # entry 2 leads to no text
+    for i, ptr in enumerate(pointers):
+        rom[table + 3 * i : table + 3 * i + 3] = bytes([0x11]) + ptr.to_bytes(2, "little")
+    rom[0x7F00:0x7F02] = b"\xff\xff"
+    indoor = table + 3 * len(pointers)
+    for i in range(10):
+        rom[indoor + 4 * i : indoor + 4 * i + 4] = bytes([40 + i, 0x11]) + (0x5000 + 0x20 * (i % 2)).to_bytes(
+            2, "little"
+        )
+    rom[indoor + 40] = 0xFF
+    outdoor, rooms = gen1_tables.map_locations(bytes(rom))
+    assert len(outdoor) == len(pointers) and outdoor[2] is None and len(rooms) == 10 and rooms[1][0] == 41
+
+
+def test_brown_names_its_places_from_the_rom_and_reports_no_pokedex(find_rom):
+    adapter = identify(find_rom("Pokemon Brown 6.1.2.gb").read_bytes())
+    assert not adapter.known
+    assert adapter.map_name(1) == "Seashore City (map 0x01)" and adapter.map_name(0x25) == "Seashore City (map 0x25)"
+    assert Gen1.map_name(identify(find_rom("Pokemon Red.gb").read_bytes()), 0x25) == "Reds House 1F"
+    ram = {adapter.ram.PARTY_COUNT: 1, adapter.ram.DEX_OWNED: 0xFF, adapter.ram.DEX_SEEN: 0xFF}
+    state = adapter.state(type("Ram", (), {"read": lambda _, a, n: bytes(ram.get(a + i, 0) for i in range(n))})())
+    assert (state["dex_owned"], state["dex_seen"], state["dex_known"]) == (0, 0, False)
