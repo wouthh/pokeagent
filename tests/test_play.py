@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from pokeagent import objectives, stuck
 from pokeagent import play as play_module
@@ -1072,3 +1073,24 @@ def test_reads_stay_in_the_adapters_ram_and_cross_the_workers_read_limit():
             gba.peek(address, length)
     plain = play_module.Game(emu, SimpleNamespace())  # an adapter without ranges (Game Boy): the worker decides
     assert plain.peek(0xC000, 4) == bytes(4)
+
+
+def test_a_screen_whose_text_is_not_read_comes_with_every_result():
+    class Adapter:  # a hack whose dialog text was not found, at a screen whose mode does not change
+        def __init__(self):
+            self.unverified = ["screen text"]
+
+        def state(self, game):
+            return {"in_game": False, "screen": {"mode": "overworld"}, "unverified": self.unverified}
+
+        def fingerprint(self, state):
+            return {}
+
+        def state_text(self, state, detail=False):
+            return "a state"
+
+    emu = SimpleNamespace(info={"fps": 60}, frame=lambda: Image.new("RGB", (240, 160)))
+    game = Game(emu, Adapter())
+    assert game._report("press", "pressed a x1", game.adapter.state(game))[1]  # a screenshot
+    game.adapter.unverified = []
+    assert game._report("press", "pressed a x1", game.adapter.state(game))[1] is None  # the screen text tells

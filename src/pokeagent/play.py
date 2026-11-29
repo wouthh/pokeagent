@@ -296,8 +296,10 @@ class Game:
         if self.viewer:
             where = f" | {after['map']} ({after['x']},{after['y']})" if "map" in after else ""
             self.viewer.status = f"{name}: {outcome}{where}"
-        # without an adapter's state the screenshot is all the agent has: every result carries one
-        shot = "frame_id" in after or before["screen"]["mode"] != after["screen"]["mode"]
+        # where the screen is not read (no adapter, or a hack whose text is not found) the screenshot is all the agent
+        # has of it: every result carries one
+        unread = "frame_id" in after or "screen text" in after.get("unverified", ())
+        shot = unread or before["screen"]["mode"] != after["screen"]["mode"]
         return "\n".join(lines), self.png() if shot else None
 
     def _do(self, name: str, args: dict) -> str:

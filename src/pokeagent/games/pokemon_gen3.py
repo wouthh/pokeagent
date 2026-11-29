@@ -968,6 +968,7 @@ class Gen3:
                 "money": L.MONEY is None or not 0 <= money <= 999_999,
                 "Pokédex": True,  # a hack may keep other species there (nothing here checks it)
                 "badges": L.FLAGS is None or not (party and flag(flags, L.POKEMON_GET, 0)),  # right once it says so
+                "screen text": not L.SCREEN,  # dialog, prompts and menus: the screenshot shows them instead
             }
         )
         hidden = [name for name, wrong in bad.items() if wrong]
