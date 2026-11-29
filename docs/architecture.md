@@ -79,7 +79,10 @@ macros. `run.json` records the adapter's family, core and core options, so resto
 `games/generic.py` follows the contract with no game knowledge, so an unknown ROM can still be explored.
 
 - **Recognition** is the cartridge header only: the Nintendo logo and header checksum (GB, GBC; the CGB flag at 0x143
-  makes it GBC) or the fixed 0x96 and complement byte (GBA). Title and game code come from the header. No hash lists.
+  makes it GBC) or the fixed 0x96 and complement byte (GBA), in `emulator/cartridge.py`. Title and game code come
+  from the header. No hash lists. The emulator worker hands every core the ROM under the extension of its header's
+  platform (`.gb`, `.gbc`, `.gba`), so a file named `.sgb` or `.bin` still loads; only a ROM without a valid header
+  (a hack with a stale checksum) keeps its own extension.
 - **Cores** are exactly the Gen 1 (Game Boy), Gen 2 (Game Boy Color) and Gen 3 (mGBA, with L and R, EWRAM and IWRAM
   as readable RAM) choices. The family is `generic-gb`, `generic-gbc` or `generic-gba`, so rom-scoped knowledge is
   kept per game and the family scope is shared by the games of one platform.

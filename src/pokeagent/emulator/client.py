@@ -11,6 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 from pokeagent import sandbox
+from pokeagent.emulator.cartridge import platform
 from pokeagent.emulator.worker import MAX_BLOB, MAX_LINE
 
 
@@ -38,7 +39,10 @@ class Emulator:
         """`battery` is a .sav file to start the cartridge with (read-only; the file itself never changes)."""
         sandbox.ensure()
         self.timeout = timeout
-        rom_in = "/in/rom" + rom.suffix.lower()
+        # the core is handed the ROM under its platform's extension (cores refuse .sgb, .bin, ...); a ROM without a
+        # valid header (a hack with a stale checksum) keeps its own
+        kind = platform(rom.read_bytes())
+        rom_in = f"/in/rom.{kind}" if kind else "/in/rom" + rom.suffix.lower()
         binds = {"/in/core.so": core, rom_in: rom}
         args = ["/in/core.so", rom_in, json.dumps(dict(options or {}))]
         if battery:
