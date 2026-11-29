@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from pokeagent.emulator.client import Emulator
-from pokeagent.games.gen1_tables import find_tables
+from pokeagent.games.gen1_tables import find_tables, table_counts
 
 ROMS = {
     "ea9bcae617fdf159b045185467ae58b2e4a48b9a": "Pokémon Red (English)",
@@ -255,16 +255,16 @@ class Grid:
         return f"    x from {xs.start}\n" + "\n".join(rows)
 
 
-def layout_problems(read, layout: dict[str, int], banks: int = 64) -> list[str]:
+def layout_problems(read, layout: dict[str, int], banks: int = 64, species_count: int = 190) -> list[str]:
     """The RAM invariants a loaded game breaks under `layout` (none: it fits). Needs a game in progress: power-on RAM
-    is noise and fails every layout. `read(addr, n) -> bytes`."""
+    is noise and fails every layout. `read(addr, n) -> bytes`; `banks` and `species_count` are the ROM's own."""
     bad = []
     name = read(layout["PLAYER_NAME"], 11)
     end = name.find(0x50)
     if not (1 <= end <= 10 and all(0x7F <= b <= 0xF5 for b in name[:end])):
         bad.append("player name")
     count, species = read(layout["PARTY_COUNT"], 1)[0], read(layout["PARTY_SPECIES"], 7)
-    if count > 6 or species[count] != 0xFF or not all(1 <= b <= 190 for b in species[:count]):
+    if count > 6 or species[count] != 0xFF or not all(1 <= b <= species_count for b in species[:count]):
         bad.append("party list")
     items = read(layout["NUM_BAG_ITEMS"], 1)[0]
     if items > 20 or read(layout["BAG_ITEMS"] + 2 * items, 1)[0] != 0xFF:
@@ -313,12 +313,16 @@ class Gen1:
         self.layout_checked = False  # set once a running game has confirmed (or replaced) the base game
         # first guess at the base game: Yellow keeps its name tables in bank 0x3A, Red and Blue in bank 7
         self._set_base("YELLOW" in header or tables["species"][0] == 0x3A)
-        self.species = [self.decode(self._rom(tables["species"], 190 * 10)[i * 10 : i * 10 + 10]) for i in range(190)]
-        self.items = self._names(tables["items"], 0x61)
-        self.moves = self._names(tables["moves"], 165)
+        counts = table_counts(rom)  # what the ROM itself names: a hack may add species, items, moves and types
+        names = self._rom(tables["species"], counts["species"] * 10)
+        self.species = [self.decode(names[i * 10 : i * 10 + 10]) for i in range(counts["species"])]
+        self.items = self._names(tables["items"], counts["items"])
+        self.moves = self._names(tables["moves"], counts["moves"])
         bank, _ = tables["types"]
-        pointers = self._rom(tables["types"], 2 * 0x1B)
-        self.types = [self._names((bank, pointers[2 * i] | pointers[2 * i + 1] << 8), 1)[0] for i in range(0x1B)]
+        pointers = self._rom(tables["types"], 2 * counts["types"])
+        self.types = [
+            self._names((bank, pointers[2 * i] | pointers[2 * i + 1] << 8), 1)[0] for i in range(counts["types"])
+        ]
         self.tile_pairs = {}
         for tileset, a, b in self._table(tables["tile_pairs"], 3):
             self.tile_pairs.setdefault(tileset, set()).update({(a, b), (b, a)})
@@ -342,7 +346,8 @@ class Gen1:
         """Once a game runs, confirm the WRAM layout the header suggested, or switch to the one that fits (hacks)."""
         if self.layout_checked:
             return
-        fits = [name for name, layout in RAM_LAYOUTS.items() if not layout_problems(emu.read, layout)]
+        banks, species = len(self.rom) // 0x4000, len(self.species)
+        fits = [n for n, layout in RAM_LAYOUTS.items() if not layout_problems(emu.read, layout, banks, species)]
         if self.layout in fits or len(fits) == 1:
             self._set_base((self.layout if self.layout in fits else fits[0]) == "yellow")
             self.layout_checked = True
@@ -378,7 +383,7 @@ class Gen1:
             return f"HM{index - 0xC3:02d}"
         if index >= 0xC9:
             return f"TM{index - 0xC8:02d}"
-        return self.items[index - 1] if 1 <= index <= len(self.items) else f"item {index:#04x}"
+        return (self.items[index - 1] if 1 <= index <= len(self.items) else "") or f"item {index:#04x}"
 
     def move_name(self, index: int) -> str:
         return self.moves[index - 1] if 1 <= index <= len(self.moves) else ""
