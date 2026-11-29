@@ -155,7 +155,6 @@ class Memory:
 
 def fake_adapter(layout: str = "gold-silver") -> Gen2:
     g = object.__new__(Gen2)
-    g._ids, g.ids_track = {}, True
     g.known, g.crystal, g.layout, g.layout_checked, g.tm_items, g._areas = (
         True,
         layout == "crystal",
@@ -322,24 +321,22 @@ def test_the_base_data_run_counts_the_species():
     assert gen2_tables._base_run(rom[: 32 * 10], 0) == 10 and gen2_tables._base_run(rom, 32 * 9 + 5) == 0
 
 
-def test_a_rom_whose_map_ids_do_not_follow_the_map_is_told_by_its_headers():
+def test_a_rom_that_is_not_a_known_dump_names_maps_by_their_headers_from_the_first_state():
     g = fake_adapter()
     g.known, m = False, started_game()
-    header = lambda bank, ptr: m.put(g.ram.MAP_ATTRIBUTES, bytes([bank, 1, 0]) + ptr.to_bytes(2, "little"))  # noqa: E731
-    header(0x25, 0x6E60)
-    assert g.state(m)["map_id"] == 0x0107  # the first sight of an id proves nothing
-    header(0x25, 0x6B6C)  # the same group and number on another map
-    state = g.state(m)
-    assert not g.ids_track and state["map_id"] == 0x256B6C and "(map 0x25:0x6b6c)" in state["map"]
-    header(0x25, 0x515C)
-    assert g.state(m)["map_id"] == 0x25515C
+    header = lambda ptr: m.put(g.ram.MAP_ATTRIBUTES, bytes([0x25, 1, 0]) + ptr.to_bytes(2, "little"))  # noqa: E731
+    header(0x6E60)
+    state = g.state(m)  # the same group and number on every map: only the header tells them apart
+    assert state["map_id"] == 0x256E60 and "(map 0x25:0x6e60)" in state["map"]
+    header(0x6B6C)
+    assert g.state(m)["map_id"] == 0x256B6C and g._position(m)[0] == 0x256B6C
 
 
 def test_a_known_dump_keeps_its_group_and_number():
     g, m = fake_adapter(), started_game()
     for ptr in (0x6E60, 0x6B6C):
         m.put(g.ram.MAP_ATTRIBUTES, bytes([0x25, 1, 0]) + ptr.to_bytes(2, "little"))
-        assert g.state(m)["map_id"] == 0x0107 and g.ids_track
+        assert g.state(m)["map_id"] == 0x0107
 
 
 def test_a_pokedex_that_owns_more_than_it_has_seen_is_not_shown_for_an_unknown_rom():
@@ -646,6 +643,7 @@ def test_crystal_clear_plays_from_power_on_with_what_the_rom_gives(find_rom):
         assert {"item": "DEX TRACKER", "qty": 1} in state["bag"]
         assert state["dex_known"] is False and state["dex_owned"] == 0  # it reports every species owned
         first = state["map_id"]
+        assert first > 0xFFFF  # the map header's address, from the first state
         outcome = gen2.walk_to(emu, 7, 0)["outcome"]  # the stairs: a map of its own, though group and number stay 1:1
-        assert outcome == "map_changed" and gen2.state(emu)["map_id"] != first and not gen2.ids_track
+        assert outcome == "map_changed" and gen2.state(emu)["map_id"] != first
         assert gen2.state(emu)["map"].startswith("NEW BARK TOWN (map 0x25:")
