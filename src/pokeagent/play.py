@@ -298,7 +298,12 @@ class Game:
             self.viewer.status = f"{name}: {outcome}{where}"
         # where the screen is not read (no adapter, or a hack whose text is not found) the screenshot is all the agent
         # has of it: every result carries one
-        unread = "frame_id" in after or "screen text" in after.get("unverified", ())
+        unread = (
+            "frame_id" in after
+            or "screen text" in after.get("unverified", ())
+            or bool(after.get("layout_problems"))
+            or not after.get("screen_read", True)
+        )
         shot = unread or before["screen"]["mode"] != after["screen"]["mode"]
         return "\n".join(lines), self.png() if shot else None
 

@@ -1094,3 +1094,26 @@ def test_a_screen_whose_text_is_not_read_comes_with_every_result():
     assert game._report("press", "pressed a x1", game.adapter.state(game))[1]  # a screenshot
     game.adapter.unverified = []
     assert game._report("press", "pressed a x1", game.adapter.state(game))[1] is None  # the screen text tells
+
+
+def test_undiscovered_layout_or_unread_screen_comes_with_a_screenshot_before_the_game_starts():
+    class Adapter:  # a moved-layout hack still in its intro: no map, so nothing is verified yet
+        def __init__(self):
+            self.extra = {"layout_problems": ["party"]}
+
+        def state(self, game):
+            return {"in_game": False, "screen": {"mode": "overworld"}, "unverified": [], **self.extra}
+
+        def fingerprint(self, state):
+            return {}
+
+        def state_text(self, state, detail=False):
+            return "a state"
+
+    emu = SimpleNamespace(info={"fps": 60}, frame=lambda: Image.new("RGB", (240, 160)))
+    game = Game(emu, Adapter())
+    assert game._report("press", "pressed a x1", game.adapter.state(game))[1]
+    game.adapter.extra = {"layout_problems": [], "screen_read": False}
+    assert game._report("press", "pressed a x1", game.adapter.state(game))[1]
+    game.adapter.extra = {"layout_problems": [], "screen_read": True}
+    assert game._report("press", "pressed a x1", game.adapter.state(game))[1] is None
