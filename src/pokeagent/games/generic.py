@@ -9,12 +9,10 @@ import hashlib
 
 from PIL import Image
 
+from pokeagent.emulator.cartridge import platform
 from pokeagent.games import pokemon_gen1, pokemon_gen2, pokemon_gen3
 from pokeagent.games.pokemon_gen3 import Gen3
 
-LOGO = bytes.fromhex(  # the Nintendo logo every Game Boy cartridge header carries at 0x104
-    "ceed6666cc0d000b03730083000c000d0008111f8889000edccc6ee6ddddd999bbbb67636e0eecccdddc999fbbb9333e"
-)
 PLATFORMS = {"gb": "Game Boy", "gbc": "Game Boy Color", "gba": "Game Boy Advance"}
 NO_ADAPTER = "this game has no adapter for that; use press"
 NO_SAVE = "this game has no adapter, so its in-game save format is unknown"
@@ -28,19 +26,6 @@ ROMS: dict[str, str] = {}  # no dump is known by its hash
 OBSERVATIONS = {"in_game": lambda s: False}  # nothing here tells a game is in progress
 STARTERS: dict = {}  # no starters: the natural style's rules are Pokémon's
 SIZE = (20, 16)  # a frame is judged on this many gray cells of 4 levels, so animation and noise do not count
-
-
-def platform(rom: bytes) -> str | None:
-    """ "gb", "gbc" or "gba" when the cartridge header is valid, else None."""
-    if len(rom) >= 0x150 and rom[0x104:0x134] == LOGO:
-        check = 0
-        for b in rom[0x134:0x14D]:
-            check = (check - b - 1) & 0xFF
-        if check == rom[0x14D]:
-            return "gbc" if rom[0x143] & 0x80 else "gb"
-    if len(rom) >= 0xC0 and rom[0xB2] == 0x96 and (-(sum(rom[0xA0:0xBD]) + 0x19)) & 0xFF == rom[0xBD]:
-        return "gba"
-    return None
 
 
 def frame_id(frame: Image.Image) -> str:

@@ -7,10 +7,11 @@ from test_play import FakeGame, make_runner
 from pokeagent import play as play_module
 from pokeagent import stuck
 from pokeagent.agents.claude_cli import SessionResult
+from pokeagent.emulator.cartridge import platform
 from pokeagent.emulator.client import Emulator
 from pokeagent.emulator.cores import core_path
 from pokeagent.games import identify, pokemon_gen1, pokemon_gen2, pokemon_gen3
-from pokeagent.games.generic import NOTE, Generic, frame_id, platform
+from pokeagent.games.generic import NOTE, Generic, frame_id
 from pokeagent.play import Game
 
 ACID2 = Path(__file__).parent / "fixtures" / "dmg-acid2.gb"
@@ -40,6 +41,14 @@ def test_a_cartridge_is_recognised_by_its_header_alone():
         assert platform(broken) is None  # a wrong header checksum, a wrong logo
     assert platform(gba_header()[:0xBD] + b"\0" + gba_header()[0xBE:]) is None
     assert platform(b"not a game") is None and platform(bytes(1 << 20)) is None
+
+
+def test_the_core_gets_the_rom_under_its_platform_not_its_file_name(tmp_path):
+    sgb = tmp_path / "demo (header fixed).sgb"  # an extension the core refuses
+    sgb.write_bytes(ACID2.read_bytes())
+    with Emulator(core_path("sameboy"), sgb, options=pokemon_gen1.CORE_OPTIONS) as emu:
+        emu.run([], 10)
+        assert emu.frame().size == (160, 144)
 
 
 def test_identify_falls_back_to_the_generic_adapter_and_names_the_game_from_its_header():
