@@ -107,16 +107,23 @@ read from the user's ROM at runtime, so no game text is stored in the repository
 `gen1_yellow_map_names.txt` hold only the map constant names.
 
 - **Version from the ROM, not a sha1.** `gen1_tables.find_tables(rom)` locates every table by facts in the ROM (the
-  one run of 190 ten-byte name records, the strings after POUND and MASTER BALL, the pointers to NORMAL, FIGHTING and
-  FLYING, the row shapes of the tile-pair and ledge tables). `recognises` is true when all six are found, so Blue Kaizo
-  works with no entry; `ROMS` only names known dumps (an unknown one is "Gen 1 ROM hack (header title X)"). Yellow
+  run of at least 190 ten-byte name records, the strings after POUND and MASTER BALL in any letter case, the type
+  pointer table whose first entries lead to NORMAL, FIGHTING and FLYING wherever those strings sit, the row shapes of
+  the tile-pair and ledge tables). `recognises` is true when all six are found, so Blue Kaizo and Brown work with no
+  entry; `ROMS` only names known dumps (an unknown one is "Gen 1 ROM hack (header title X)"). Yellow
   (header title, or the species table in bank 0x3A) selects its own layout, `STARTERS` (Pikachu only), side quests
   and map names; the first state read of a running game corrects a wrong guess for all of them. The CGB flag picks
   only the colour core options, since Red/Blue hacks may set it too.
+- **Counts come from the ROM.** `table_counts(rom)` reads each name list to the end of its own text (blank names of
+  unused IDs count when a named one follows), so a hack's extra species, items, moves and types are all named and
+  valid IDs follow them; the vanilla sizes (190, 97, 165, 27) are only the minimum a list must have to be taken for
+  the engine's. Vanilla dumps and Blue Kaizo keep exactly those sizes; Brown 6.1.2 has 236 species slots, 115 items,
+  255 moves and 32 types. Mind that a hack can leave a stale copy of a table elsewhere in the ROM (Brown's second item
+  list in bank 0x40): the first run that is long enough wins, and Brown's engine reads the one in bank 1.
 - **Layout probe.** `RAM_LAYOUTS` holds Red/Blue's WRAM addresses and Yellow's (one lower from `WALK_COUNTER` on).
   The first `state` of a running game checks the guess against the game's own invariants (name, party and bag
-  terminators, map header, tileset pointers) and switches to the layout that fits; if none does the state says the
-  layout is unverified instead of refusing the game.
+  terminators, map header, tileset pointers; the ROM's own bank and species counts bound the last two) and switches to
+  the layout that fits; if none does the state says the layout is unverified instead of refusing the game.
 - **Yellow:** Pikachu follows in sprite slot 15, which `grid` skips so it never blocks `walk_to`.
 
 - **State** (`state`): map and position, facing, screen text decoded from the tile map, screen mode
@@ -847,6 +854,17 @@ From throwaway spikes on 2026-11-27 (Fedora 44 x86_64, bwrap 0.12.0, Claude CLI 
   adapter scans for its ROM tables at construction (`recognises` = all found) and keeps two WRAM layouts, picked from
   the header and confirmed by a read-only probe of the running game. Ruled out: subclasses per version (the games
   differ in data, not behaviour) and a sha1 allowlist (it refuses every hack).
+- **2026-11-28: Gen 1 name tables have no fixed counts.** Brown 6.1.2 is Red's engine and RAM, yet went to `Generic`:
+  it writes names in mixed case ("Master Ball"), uses the POKé macro inside names, moves NORMAL away from the other
+  type names and has more items, moves and types than Red. The scan folds letter case to find the first entry of a
+  list, reads each list to where its text ends and finds the type table through its pointers instead of assuming
+  contiguous names (`table_counts`). Vanilla sizes remain only as minimums that reject a false hit. The layout probe
+  stays the arbiter for RAM: its ROM-size and species bounds now follow the ROM, so a 2 MB hack's tileset bank (above
+  63) is not a failure. Gen 2's lists are likewise checked as "at least" the vanilla size, so a hack that only adds
+  entries is recognised; its names are still read at the vanilla size because a run's true end cannot be told there
+  (the item run keeps going past 249 and Crystal Clear's move names use glyphs outside the name set). Gen 3 tables are
+  fixed-stride and unterminated, so their counts are the engine's. Ruled out: Brown constants or a sha1 entry (the
+  point is unknown hacks), and trusting the symbol file that ships with a hack (its addresses were not this ROM's).
 - **2026-11-28: Glitches are opt-in and stay controller input.** `--glitches` only changes what the agent may do
   with the controller; there is still no memory-write path. Glitch routes can satisfy the Hall of Fame check, which
   is accepted as for a glitched speedrun.

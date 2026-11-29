@@ -1,9 +1,12 @@
 """Find the ROM tables of an English Gen 1 game (Red, Blue, Yellow and hacks built on them) by scanning the ROM.
 
-Every table is located by facts in the ROM itself, not by a per-dump address: the species names are the one run of
-190 ten-byte text records, the move and item names are the 0x50-terminated strings that start with POUND and MASTER
-BALL, the type names are reached through the little-endian pointers to NORMAL, FIGHTING and FLYING, and the tile
-pair and ledge tables by the shape of their rows. A ROM where any of them is missing is not an English Gen 1 game.
+Every table is located by facts in the ROM itself, not by a per-dump address or count: the species names are the one
+run of at least 190 ten-byte text records, the move and item names are the run of 0x50-terminated strings that starts
+with POUND and MASTER BALL (in any letter case: hacks write "Master Ball"), the type names are reached through the
+little-endian pointer table whose first entries point to NORMAL, FIGHTING and FLYING wherever those strings sit, and
+the tile pair and ledge tables by the shape of their rows. Each name list ends where its text ends, so a hack that adds
+items, moves, types or species gets all of them (`table_counts`). A ROM where any table is missing, or a name list is
+shorter than the vanilla one (engine IDs never shrink), is not an English Gen 1 game.
 """
 
 import re
@@ -14,13 +17,19 @@ Where = tuple[int, int]  # (ROM bank, address) as the game's own tables are writ
 _LETTERS = {chr(65 + i): 0x80 + i for i in range(26)} | {chr(97 + i): 0xA0 + i for i in range(26)}
 _CHARS = _LETTERS | {" ": 0x7F, "é": 0xBA, "♂": 0xEF, "♀": 0xF5, ".": 0xE8, "-": 0xE3, "'": 0xE0}
 _CHARS |= {str(i): 0xF6 + i for i in range(10)}
-# the bytes that may appear in a name: the above plus the PK/MN/?/!/x/./,/() glyphs
-_TEXT = bytes(sorted({*_CHARS.values(), 0xE1, 0xE2, 0xE6, 0xE7, 0xF1, 0xF3, 0xF4, 0x9A, 0x9B, 0x9C, 0xBB, 0xBC, 0xBD}))
+# the bytes that may appear in a name: the above plus the PK/MN/?/!/x/./,/() glyphs and 0x54, 0xF2 (POKé, dot)
+_TEXT = bytes(
+    sorted({*_CHARS.values(), 0xE1, 0xE2, 0xE6, 0xE7, 0xF1, 0xF3, 0xF4, 0x9A, 0x9B, 0x9C, 0xBB, 0xBC, 0xBD, 0x54, 0xF2})
+)
 _CLASS = bytes(ord("T") if b in _TEXT else ord("P") if b == 0x50 else ord("x") for b in range(256))
 # ten bytes: 1-10 text bytes padded with 0x50 (KANGASKHAN fills all ten and has no padding)
 _RECORD = "(?:T{10}|" + "|".join(f"T{{{n}}}P{{{10 - n}}}" for n in range(1, 10)) + ")"
-_SPECIES_RUN = re.compile(f"(?:{_RECORD}){{190}}".encode())
-SPECIES_COUNT, ITEM_COUNT, MOVE_COUNT, TYPE_COUNT = 190, 0x61, 165, 0x1B
+# the vanilla sizes are lower bounds; an ID is one byte, and items from 0xC4 on are the HMs and TMs
+_MIN_SPECIES, _MIN_ITEMS, _MIN_MOVES, _MIN_TYPES = 190, 0x61, 165, 0x1B
+_MAX_SPECIES, _MAX_ITEMS, _MAX_MOVES, _MAX_TYPES = 255, 0xC3, 255, 255
+_SPECIES_RUN = re.compile(f"(?:{_RECORD}){{{_MIN_SPECIES},{_MAX_SPECIES}}}".encode())
+# lower-case letters to upper case, to find a name whatever case the hack writes it in
+_FOLD = bytes(b - 0x20 if 0xA0 <= b <= 0xB9 else b for b in range(256))
 # ledge rows are (facing, standing tile, ledge tile, joypad bit) where the joypad bit matches the facing, then 0xFF
 _LEDGES = re.compile(rb"(?:\x00.{2}\x80|\x04.{2}\x40|\x08.{2}\x20|\x0c.{2}\x10){3,}\xff", re.S)
 # tile-pair rows are (tileset, tile, tile) then 0xFF; the table is the longest such run in the home bank
@@ -44,31 +53,60 @@ def where(offset: int) -> Where:
     return (0, offset) if offset < 0x4000 else (offset // 0x4000, 0x4000 + offset % 0x4000)
 
 
-def _strings(rom: bytes, start: int, count: int) -> bool:
-    """True when `count` 0x50-terminated text strings (1-14 bytes each) follow `start`."""
-    for _ in range(count):
+def _names(rom: bytes, start: int, cap: int) -> int:
+    """How many 0x50-terminated text strings (up to 14 bytes each) run on from `start`, at most `cap`. A hack blanks
+    the names of IDs it does not use, so empty strings count when a named one follows."""
+    n = named = 0
+    while n < cap:
         end = rom.find(b"\x50", start, start + 15)
-        if end <= start or rom[start:end].translate(None, _TEXT):
-            return False
+        if end < start or rom[start:end].translate(None, _TEXT):
+            break
+        n += 1
+        named = n if end > start else named
         start = end + 1
-    return True
+    return named
 
 
-def _name_list(rom: bytes, first: str, count: int) -> int | None:
-    for m in re.finditer(re.escape(_enc(first) + b"\x50"), rom):
-        if _strings(rom, m.start(), count):
+def _name_list(rom: bytes, first: str, floor: int, cap: int) -> int | None:
+    for m in re.finditer(re.escape(_enc(first) + b"\x50"), rom.translate(_FOLD)):
+        if _names(rom, m.start(), cap) >= floor:
             return m.start()
     return None
 
 
+def _file_offset(bank: int, addr: int) -> int:
+    return addr if bank == 0 else bank * 0x4000 + addr - 0x4000
+
+
+def _type_pointers(rom: bytes, at: int, bank: int) -> list[int]:
+    """The bank-local pointers of the table at `at` that lead to a text string, up to the first that does not."""
+    out = []
+    while (
+        len(out) < _MAX_TYPES
+        and (p := int.from_bytes(rom[at + 2 * len(out) : at + 2 * len(out) + 2], "little")) < 0x8000
+    ):
+        if (bank and p < 0x4000) or _names(rom, _file_offset(bank, p), 1) < 1:
+            break
+        out.append(p)
+    return out
+
+
 def _types(rom: bytes) -> int | None:
-    names = _enc("NORMAL") + b"\x50" + _enc("FIGHTING") + b"\x50" + _enc("FLYING") + b"\x50"
-    for m in re.finditer(re.escape(names), rom):
+    """The pointer table of the type names: its first three entries lead to NORMAL, FIGHTING and FLYING."""
+    names = [_enc(n) + b"\x50" for n in ("NORMAL", "FIGHTING", "FLYING")]
+    folded = rom.translate(_FOLD)
+    for m in re.finditer(re.escape(names[0]), folded):
         bank, addr = where(m.start())
-        pointers = b"".join(p.to_bytes(2, "little") for p in (addr, addr + 7, addr + 16))
         start = bank * 0x4000 if bank else 0
-        if (at := rom.find(pointers, start, start + 0x4000)) >= 0:
-            return at
+        at = folded.find(addr.to_bytes(2, "little"), start, start + 0x4000)
+        while 0 <= at < start + 0x4000 - 4:
+            nxt = [int.from_bytes(rom[at + 2 * i : at + 2 * i + 2], "little") for i in (1, 2)]
+            if all(
+                0 < p < 0x8000 and folded.startswith(n, _file_offset(bank, p))
+                for p, n in zip(nxt, names[1:], strict=True)
+            ):
+                return at
+            at = folded.find(addr.to_bytes(2, "little"), at + 1, start + 0x4000)
     return None
 
 
@@ -78,10 +116,25 @@ def find_tables(rom: bytes) -> dict[str, Where] | None:
     species = _SPECIES_RUN.search(rom.translate(_CLASS))
     found = {
         "species": species and species.start(),
-        "items": _name_list(rom, "MASTER BALL", ITEM_COUNT),
-        "moves": _name_list(rom, "POUND", MOVE_COUNT),
+        "items": _name_list(rom, "MASTER BALL", _MIN_ITEMS, _MAX_ITEMS),
+        "moves": _name_list(rom, "POUND", _MIN_MOVES, _MAX_MOVES),
         "types": _types(rom),
         "tile_pairs": _tile_pairs(rom),
         "ledges": _ledges(rom),
     }
     return None if any(v is None for v in found.values()) else {k: where(v) for k, v in found.items()}
+
+
+@cache
+def table_counts(rom: bytes) -> dict[str, int]:
+    """How many species, items, moves and types the ROM names, each read to the end of its own table."""
+    found = find_tables(rom)
+    if found is None:
+        raise ValueError("not an English Gen 1 game")
+    at = {k: _file_offset(*v) for k, v in found.items()}
+    return {
+        "species": len(_SPECIES_RUN.match(rom.translate(_CLASS), at["species"]).group()) // 10,
+        "items": _names(rom, at["items"], _MAX_ITEMS),
+        "moves": _names(rom, at["moves"], _MAX_MOVES),
+        "types": len(_type_pointers(rom, at["types"], found["types"][0])),
+    }

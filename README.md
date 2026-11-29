@@ -8,7 +8,7 @@ language. It keeps what it learns, and it builds and validates its own tools whe
   [libretro.py](https://github.com/JesseTG/libretro.py). SameBoy is used for Game Boy and Game Boy Color, mGBA for
   Game Boy Advance; DS (melonDS DS) comes later.
 - **Supported games:** Pokémon Red, Blue and Yellow (English), and hacks built on their engine such as Blue Kaizo
-  (found by scanning the ROM; Brown is expected to work but is untested). Japanese Red/Green/Blue need their own
+  (found by scanning the ROM, whatever the hack's name case or table sizes; Pokémon Brown 6.1.2 is recognised). Japanese Red/Green/Blue need their own
   ROMs and a kana charmap and are not supported yet.
 - **Supported GBA games:** Pokémon Ruby, Sapphire, Emerald, FireRed and LeafGreen (English), identified from the
   ROM by their tables, not by a hash. The dumps checked are Ruby rev 1 (sha1 `610b96a9…`), Sapphire (`79bbb886…`, a

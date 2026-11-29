@@ -3,8 +3,8 @@ The ROM tests use dumps in the main checkout's ignored roms/ folder and skip wit
 
 import pytest
 
-from pokeagent.games import identify
-from pokeagent.games.gen1_tables import find_tables
+from pokeagent.games import gen1_tables, identify
+from pokeagent.games.gen1_tables import find_tables, table_counts
 from pokeagent.games.pokemon_gen1 import RAM_LAYOUTS, Gen1, layout_problems
 from pokeagent.play import draw_variety
 
@@ -161,3 +161,44 @@ def test_pikachu_never_blocks_the_walk_grid_in_yellow(yellow_game):
         assert (4, 3) in gen1.grid(Follower()).sprites
     finally:
         gen1.yellow = True
+
+
+def _text(*names):
+    return b"".join(gen1_tables._enc(n) + b"\x50" if n else b"\x50" for n in names)
+
+
+def test_a_name_list_ends_where_its_text_ends_in_any_letter_case():
+    names = ["Master Ball", "Ultra Ball", "", "Gold Leaf", "1F"] + [""] * 20  # a blank name for an unused ID
+    rom = b"\xff" * 0x200 + _text(*names) + b"\xe6" * 40
+    start = gen1_tables._name_list(rom, "MASTER BALL", 3, 255)
+    assert start == 0x200 and gen1_tables._names(rom, start, 255) == 5  # the trailing blanks are not names
+    assert gen1_tables._name_list(rom, "MASTER BALL", 6, 255) is None  # shorter than the vanilla list
+
+
+def test_the_type_pointer_table_leads_to_its_names_wherever_they_sit():
+    rom = bytearray(b"\xff" * 0x8000 * 2)
+    bank = 1  # file offset of a bank-local address a is 0x4000 + a - 0x4000 = a
+    strings = {"Normal": 0x7000, "Fighting": 0x4100, "Flying": 0x4200, "Poison": 0x4300}
+    for name, at in strings.items():
+        rom[at : at + len(name) + 1] = _text(name)
+    table = 0x6000
+    for i, at in enumerate(strings.values()):
+        rom[table + 2 * i : table + 2 * i + 2] = at.to_bytes(2, "little")
+    rom[table + 8 : table + 10] = b"\xe6\xe6"  # the table's end: not a pointer
+    assert gen1_tables._types(bytes(rom)) == table
+    assert len(gen1_tables._type_pointers(bytes(rom), table, bank)) == 4
+
+
+def test_brown_is_recognised_by_its_contents_and_names_everything_it_has(find_rom):
+    rom = find_rom("Pokemon Brown 6.1.2.gb").read_bytes()
+    counts = table_counts(rom)
+    adapter = identify(rom)
+    assert isinstance(adapter, Gen1) and adapter.layout == "red-blue"
+    assert counts == {"species": 236, "items": 115, "moves": 255, "types": 32}
+    assert adapter.item_name(1) == "Master Ball" and adapter.item_name(7) == "item 0x07"
+    assert adapter.types[0x1F] == "Fairy" and adapter.move_name(255) == "Nothing"
+
+
+@pytest.mark.parametrize("name", ["Pokemon Red.gb", "Pokemon Yellow.gbc", "01 Pokemon Blue Kaizo Version.gb"])
+def test_vanilla_engine_dumps_keep_their_vanilla_counts(find_rom, name):
+    assert table_counts(find_rom(name).read_bytes()) == {"species": 190, "items": 97, "moves": 165, "types": 27}
