@@ -684,8 +684,8 @@ class Gen3:
         x, y = struct.unpack_from("<hh", ewram, sb1 - 0x02000000)
         objects = gen3_layout.find_objects(ewram, x, y)
         avatar = objects and objects + base.AVATAR - base.OBJECTS
-        if avatar and ewram[avatar - 0x02000000 + 5] != 0:  # the player is the first object event
-            avatar = None
+        if avatar and not (ewram[avatar - 0x02000000] and ewram[avatar - 0x02000000 + 7] == ewram[sb2 - 0x02000000 + 8]):
+            avatar = None  # the avatar's flags are set and its gender is the player's
         key = gen3_layout.find_key(ewram, sb1, sb2, base.MONEY)
         found = dict(
             SB1=blocks[0], SB2=blocks[1], SB_POINTERS=True, MAP_HEADER=header[0], MAP_LAYOUT=backup, KEY=key,
@@ -1001,7 +1001,7 @@ class Gen3:
         ewram = b"".join(emu.read(0x02000000 + o, 0x10000) for o in range(0, 0x40000, 0x10000))
         limits = len(self.species), len(self.moves), len(self.items)
         found = gen3_layout.find_party(
-            ewram, lambda raw: decode_mon(raw, limits), name[: name.find(0xFF) + 1], trainer_id
+            ewram, lambda raw: (m := decode_mon(raw, limits)) and m["species"], name[: name.find(0xFF) + 1], trainer_id
         )
         if found and self.discovered:
             self.layout.PARTY, self.layout.PARTY_COUNT = found
@@ -1282,6 +1282,9 @@ class Gen3:
         return bool(avatar[2] or avatar[3])  # running state, tile transition state
 
     def _settle(self, emu: Emulator, limit: int = 60) -> None:
+        if self.layout.AVATAR is None:  # nothing says when the step ends: a step takes 16 frames
+            emu.run([], 16)
+            return
         for _ in range(limit):
             if not self._moving(emu):
                 return

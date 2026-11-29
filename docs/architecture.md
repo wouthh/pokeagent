@@ -157,10 +157,29 @@ pokefirered symbol files, by family (`rs`, `e`, `frlg`); names come from the use
   species, move, item, type and ability names, the natures and the map-name table by the text of their first two
   entries and their stride, and the base stats at the family's fixed distance from the species names, confirmed by
   their shape. `ROMS` lists the dumps checked; an unlisted dump that scans is accepted.
+- **Recognition by structure (hacks).** Names are found whatever their letter case, entry size and count: an anchor pair
+  (first two entries) with any stride, the candidate whose records run longest wins over a vanilla copy the hack leaves
+  behind (`find_names`; vanilla counts are only minimums). Items are found by the ID that follows the name (`find_items`:
+  the entry size and name width come from the ROM), the base stats by the type bytes of the evolution lines and the type
+  IDs the type names give (`find_stats`, most code references wins), the ability fields by the IDs of OVERGROW, BLAZE and
+  TORRENT (`ability_fields`, one or two bytes wide). A ROM that is not a known dump (`known`) names maps by the ROM's
+  section and group.number, and shows no Pokédex; badges and the Hall of Fame only once the flag array says the starter
+  was received; values that fail their own sanity check are listed as not shown (`unverified`) instead of guessed.
+- **Party and bag of hacks.** `decode_mon` reads a Pokémon whose checksum fails as plain (order G, A, E, M) only when the
+  ROM's own species, move and item counts bear the data out. The bag is `gBagPockets`, found in EWRAM as five
+  (pointer, slots) records whose arrays hold only item IDs the ROM names (`find_pockets`; Ruby and Sapphire set it up
+  only when the bag opens, so they keep their save block offsets).
+- **Finding a moved layout (`gen3_layout.py`).** When the family's layout fails the probe, a loaded map lets the adapter
+  find, by shape, the map header (ROM pointers to a layout with a size), the backup layout (that size + 15, + 14), the
+  save block pointers (block 2 opens with a name and gender, block 1 with a position inside the map; either order), the
+  main callback struct (most referenced), the object events (the player at the map position + 7), the money key and the
+  party (the player's trainer ID and name, plus the count byte). Anything not found is None and reads as nothing: ROWE
+  then has no dialog text, prompts, battle details, badges or Pokédex, and `advance_text` refuses. The overworld callback
+  of a hack is learned from a step that moved the player, so full-screen menus read as `menu`.
 - **RAM layouts** (`LAYOUTS`): fixed save blocks in Ruby and Sapphire, pointers to them in Emerald and FireRed/LeafGreen
   (the pointers move, so every `state` dereferences them). The layout probe checks that `gMain.callback2` is a ROM
   pointer and the save block pointers point into EWRAM; a hack that moved RAM (ROWE) then gets a state that says so
-  instead of garbage. Hacks whose names are not in capitals (ROWE, Radical Red) are not recognised at all.
+  instead of garbage; a hack's layout is then looked for in the game's memory (below).
 - **Map names.** The header's section (a whole town) is too coarse: every house and the lab are "LITTLEROOT TOWN".
   `gen3_map_names_{rs,e,frlg}.txt` hold pret's map identifiers by group and number (identifiers only, no game text, like
   `gen1_map_names.txt`), shown as "Littleroot Town - Brendans House - 1F". A map whose identifier does not fit the
@@ -744,6 +763,16 @@ From throwaway spikes on 2026-11-27 (Fedora 44 x86_64, bwrap 0.12.0, Claude CLI 
 
 ## Decisions
 
+- **2026-11-29: Gen 3 hacks are recognised by structure; this supersedes "ROWE and Radical Red are not supported".**
+  Wout wants the agent to get as little as possible from us and to explore unknown ROMs. Radical Red keeps FireRed's RAM
+  (the family layout passes the probe), stores Pokémon plain and has Title Case tables with the vanilla ones still in the
+  ROM; ROWE moves every RAM variable (save block pointers in IWRAM at other addresses, 48-byte items, 36-byte base stats,
+  16-bit abilities, its money key at another offset). Both now get the Gen 3 adapter through the mechanisms above. Checked
+  live: Radical Red to the starter and a rival battle (party, stats, moves, bag, money, badges, map, position, screen text,
+  walk grid, battle), ROWE to the starter in its house and Littleroot Town (party, bag, money, map, position, walk grid).
+  Not done for ROWE: dialog text, yes/no and menu detection, battle details, badges (flag array offset unknown) and the
+  Pokédex. Ruled out: a code-signature table for the ROM function addresses (16-byte prefixes are not unique for most
+  functions) and the issue's claim of SaveBlock order (block 1 is at 0x03004b7c, block 2 at 0x03004b80 in ROWE).
 - **2026-11-27: Unchanged upstream libretro cores through libretro.py, no emulator fork.** One Python API across
   GB/GBC (SameBoy), GBA (mGBA) and DS (melonDS DS); best-in-class accuracy without maintaining C code. Fork a single
   core only if it lacks a needed feature.

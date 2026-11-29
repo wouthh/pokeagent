@@ -13,8 +13,9 @@ language. It keeps what it learns, and it builds and validates its own tools whe
 - **Supported GBA games:** Pokémon Ruby, Sapphire, Emerald, FireRed and LeafGreen (English), identified from the
   ROM by their tables, not by a hash. The dumps checked are Ruby rev 1 (sha1 `610b96a9…`), Sapphire (`79bbb886…`, a
   dump that matches no pret build, which works the same way), Emerald (`f3ae0881…`), FireRed 1.1 (`dd5945db…`) and
-  LeafGreen 1.1 (`7862c67b…`). mGBA boots them with its built-in BIOS, so no BIOS file is needed. ROM hacks that
-  move the games' RAM or rename their tables (ROWE, Radical Red) are played through the generic adapter below.
+  LeafGreen 1.1 (`7862c67b…`). mGBA boots them with its built-in BIOS, so no BIOS file is needed. ROM hacks built on
+  them (Radical Red, ROWE) are read the same way: tables by structure, party, bag and map from the running game, and
+  whatever cannot be verified (Pokédex, badges, dialog text in ROWE) is left out of the state.
 - **Any other GB, GBC or GBA game:** a cartridge with a valid header that no game adapter recognises (a Pokémon hack,
   or a game that is not Pokémon) gets the generic adapter. It holds no game knowledge: the agent sees screenshots
   and reads RAM through the read-only tools, `walk`, `walk_to` and `advance_text` are unavailable (use `press`), and
