@@ -103,7 +103,7 @@ def find_party(ewram: bytes, decode, name: bytes, trainer_id: bytes) -> tuple[in
     """(`gPlayerParty`, `gPlayerPartyCount`): 100-byte Pokémon that `decode` reads (truthy), the first of them the
     player's (its
     trainer ID and the name of its trainer are the player's), as many as the count byte up to 4 bytes before the array
-    says, and no Pokémon in the slot after them. The enemy party has the same shape but another trainer."""
+    says. Slots after the count may hold stale Pokémon data. The enemy party has the same shape but another trainer."""
 
     def mon(at: int) -> bool:
         return bool(decode(ewram[at : at + 100]))
@@ -116,10 +116,6 @@ def find_party(ewram: bytes, decode, name: bytes, trainer_id: bytes) -> tuple[in
             continue
         for back in range(1, 5):
             count = ewram[at - back]
-            if (
-                1 <= count <= 6
-                and all(mon(at + 100 * i) for i in range(count))
-                and (count == 6 or not mon(at + 100 * count))
-            ):
+            if 1 <= count <= 6 and all(mon(at + 100 * i) for i in range(count)):
                 return EWRAM + at, EWRAM + at - back
     return None

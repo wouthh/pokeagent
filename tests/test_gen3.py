@@ -621,3 +621,17 @@ def test_find_party_compares_only_the_seven_byte_trainer_name_field():
     name = b"ABCDEFG\xff"  # the save block's name, terminator included
     found = gen3_layout.find_party(bytes(ewram), lambda raw: raw[4:8] == b"\x01\x02\x03\x04", name, b"\x01\x02\x03\x04")
     assert found == (gen3_layout.EWRAM + 0x100, gen3_layout.EWRAM + 0xFF)
+
+
+def test_find_party_allows_stale_pokemon_after_the_counted_members():
+    ewram = bytearray(0x1000)
+    mon = bytearray(100)
+    mon[4:8] = b"\x01\x02\x03\x04"
+    mon[0x14:0x1B] = b"ABCDEFG"
+    ewram[0x100 : 0x100 + 100] = mon
+    ewram[0x100 + 100 : 0x100 + 200] = mon  # stale data in the first inactive slot
+    ewram[0xFF] = 1
+    found = gen3_layout.find_party(
+        bytes(ewram), lambda raw: raw[4:8] == b"\x01\x02\x03\x04", b"ABCDEFG\xff", b"\x01\x02\x03\x04"
+    )
+    assert found == (gen3_layout.EWRAM + 0x100, gen3_layout.EWRAM + 0xFF)
