@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from pokeagent.emulator.client import Emulator
-from pokeagent.games.gen1_tables import find_tables, table_counts
+from pokeagent.games.gen1_tables import find_tables, map_locations, table_counts, where
 
 ROMS = {
     "ea9bcae617fdf159b045185467ae58b2e4a48b9a": "Pokémon Red (English)",
@@ -306,6 +306,7 @@ class Gen1:
         if tables is None:
             raise ValueError(f"unsupported ROM (sha1 {hashlib.sha1(rom).hexdigest()}): not an English Gen 1 game")
         header = rom[0x134:0x144].split(b"\0")[0].decode("ascii", "replace")
+        self.known = hashlib.sha1(rom).hexdigest() in ROMS
         self.title = ROMS.get(hashlib.sha1(rom).hexdigest()) or f"Gen 1 ROM hack (header title {header})"
         self.rom = rom
         if rom[0x143] & 0x80:  # colour support is hardware, not ancestry: Red/Blue hacks may set it too
@@ -374,6 +375,16 @@ class Gen1:
             rows.append(tuple(self.rom[start : start + width]))
             start += width
         return rows
+
+    def map_name(self, map_id: int) -> str:
+        """A known dump's pret name; any other ROM may have moved or added maps, so its name is the Town Map
+        location the ROM gives the map ID (the town, not the room), then the ID."""
+        if self.known:
+            return self.map_names[map_id] if map_id < len(self.map_names) else f"map {map_id:#04x}"
+        outdoor, indoor = map_locations(self.rom) or ([], [])
+        at = outdoor[map_id] if map_id < len(outdoor) else next((n for last, n in indoor if map_id <= last), None)
+        name = self._names(where(at), 1)[0] if at else ""
+        return f"{name.strip()} (map {map_id:#04x})" if name.strip() else f"map {map_id:#04x}"
 
     def species_name(self, index: int) -> str:
         return self.species[index - 1] if 1 <= index <= len(self.species) else f"#{index}"
@@ -467,7 +478,7 @@ class Gen1:
         in_game = bool(m[10] and m[11]) and bool(player_name) and "·" not in player_name
         return {
             "map_id": map_id,
-            "map": self.map_names[map_id] if map_id < len(self.map_names) else f"map {map_id:#04x}",
+            "map": self.map_name(map_id),
             "x": x,
             "y": y,
             "facing": facing,
@@ -483,8 +494,11 @@ class Gen1:
             "badge_bits": badges,
             # Looking at a starter's ball in Oak's Lab sets four owned flags while its Pokédex entry is shown (seen as
             # a "4 species owned" milestone in live run 2); nothing is owned before the party has a member.
-            "dex_owned": sum(b.bit_count() for b in emu.read(self.ram.DEX_OWNED, 19)) if party else 0,
-            "dex_seen": sum(b.bit_count() for b in emu.read(self.ram.DEX_SEEN, 19)),
+            # The flags' addresses are Red's, true only of a known dump (Brown keeps them elsewhere): any other ROM
+            # reports no Pokédex (0, 0, `dex_known` False) rather than counts that may be other bytes.
+            "dex_owned": sum(b.bit_count() for b in emu.read(self.ram.DEX_OWNED, 19)) if party and self.known else 0,
+            "dex_seen": sum(b.bit_count() for b in emu.read(self.ram.DEX_SEEN, 19)) if self.known else 0,
+            "dex_known": self.known,
             "battle": battle,
             # Before a game is started or loaded, WRAM holds power-on noise (SameBoy randomises it) or zeros.
             "in_game": in_game,
@@ -584,8 +598,12 @@ class Gen1:
             + (f" ({', '.join(flags)})" if flags else "")
             + (f", cursor at column {screen['cursor_at'][0]} row {screen['cursor_at'][1]}" if screen["cursor"] else ""),
             f"Player {state['player_name']}, rival {state['rival_name']}. Money {state['money']}, badges "
-            f"{state['badges']}/{state.get('badge_max', 8)}{state.get('badge_note', '')}, Pokédex owned "
-            f"{state['dex_owned']} seen {state['dex_seen']}."
+            f"{state['badges']}/{state.get('badge_max', 8)}{state.get('badge_note', '')}"
+            + (
+                f", Pokédex owned {state['dex_owned']} seen {state['dex_seen']}."
+                if state.get("dex_known", True)
+                else ". (This game's Pokédex flags are not known; read them with the RAM tools if you need them.)"
+            )
             + (f" Time of day: {state['time_of_day']}." if "time_of_day" in state else ""),
         ]
         party = [

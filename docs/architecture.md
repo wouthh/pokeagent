@@ -120,6 +120,13 @@ read from the user's ROM at runtime, so no game text is stored in the repository
   the engine's. Vanilla dumps and Blue Kaizo keep exactly those sizes; Brown 6.1.2 has 236 species slots, 115 items,
   255 moves and 32 types. Mind that a hack can leave a stale copy of a table elsewhere in the ROM (Brown's second item
   list in bank 0x40): the first run that is long enough wins, and Brown's engine reads the one in bank 1.
+- **Map names and Pokédex on a ROM that is not a known dump.** The pret map names and Red's Pokédex flag addresses
+  belong to the known dumps (`ROMS`); on a hack they can be wrong (Brown's first town is not Viridian City, and its
+  Pokédex flags are elsewhere). `gen1_tables.map_locations` finds the Town Map's location tables by their shape (a
+  3-byte entry per outdoor map ID, then 4-byte entries naming indoor maps up to a last map ID, ended by 0xFF; a hack may
+  leave an outdoor pointer unused or blank), and a hack's map reads "<location> (map 0x01)", or "map 0x01" with no
+  name. Its Pokédex is reported as unknown (`dex_known` False, counts 0, so the milestone and `progress_score` never
+  use unverified bytes) and the state text says so.
 - **Layout probe.** `RAM_LAYOUTS` holds Red/Blue's WRAM addresses and Yellow's (one lower from `WALK_COUNTER` on).
   The first `state` of a running game checks the guess against the game's own invariants (name, party and bag
   terminators, map header, tileset pointers; the ROM's own bank and species counts bound the last two) and switches to
@@ -864,7 +871,8 @@ From throwaway spikes on 2026-11-27 (Fedora 44 x86_64, bwrap 0.12.0, Claude CLI 
   entries is recognised; its names are still read at the vanilla size because a run's true end cannot be told there
   (the item run keeps going past 249 and Crystal Clear's move names use glyphs outside the name set). Gen 3 tables are
   fixed-stride and unterminated, so their counts are the engine's. Ruled out: Brown constants or a sha1 entry (the
-  point is unknown hacks), and trusting the symbol file that ships with a hack (its addresses were not this ROM's).
+  point is unknown hacks), verifying the Pokédex flags by "owned is a subset of seen" (Red shows a starter's owned flags
+  while its entry is displayed, before it is seen), and trusting the symbol file that ships with a hack (its addresses were not this ROM's).
 - **2026-11-28: Glitches are opt-in and stay controller input.** `--glitches` only changes what the agent may do
   with the controller; there is still no memory-write path. Glitch routes can satisfy the Hall of Fame check, which
   is accepted as for a glitched speedrun.

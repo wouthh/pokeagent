@@ -17,9 +17,29 @@ Where = tuple[int, int]  # (ROM bank, address) as the game's own tables are writ
 _LETTERS = {chr(65 + i): 0x80 + i for i in range(26)} | {chr(97 + i): 0xA0 + i for i in range(26)}
 _CHARS = _LETTERS | {" ": 0x7F, "é": 0xBA, "♂": 0xEF, "♀": 0xF5, ".": 0xE8, "-": 0xE3, "'": 0xE0}
 _CHARS |= {str(i): 0xF6 + i for i in range(10)}
-# the bytes that may appear in a name: the above plus the PK/MN/?/!/x/./,/() glyphs and 0x54, 0xF2 (POKé, dot)
+# the bytes that may appear in a name: the above plus the PK/MN/?/!/x/./,/() glyphs, PKMN, POKé and a dot
 _TEXT = bytes(
-    sorted({*_CHARS.values(), 0xE1, 0xE2, 0xE6, 0xE7, 0xF1, 0xF3, 0xF4, 0x9A, 0x9B, 0x9C, 0xBB, 0xBC, 0xBD, 0x54, 0xF2})
+    sorted(
+        {
+            *_CHARS.values(),
+            0xE1,
+            0xE2,
+            0xE6,
+            0xE7,
+            0xF1,
+            0xF3,
+            0xF4,
+            0x9A,
+            0x9B,
+            0x9C,
+            0xBB,
+            0xBC,
+            0xBD,
+            0x4A,
+            0x54,
+            0xF2,
+        }
+    )
 )
 _CLASS = bytes(ord("T") if b in _TEXT else ord("P") if b == 0x50 else ord("x") for b in range(256))
 # ten bytes: 1-10 text bytes padded with 0x50 (KANGASKHAN fills all ten and has no padding)
@@ -53,12 +73,12 @@ def where(offset: int) -> Where:
     return (0, offset) if offset < 0x4000 else (offset // 0x4000, 0x4000 + offset % 0x4000)
 
 
-def _names(rom: bytes, start: int, cap: int) -> int:
-    """How many 0x50-terminated text strings (up to 14 bytes each) run on from `start`, at most `cap`. A hack blanks
-    the names of IDs it does not use, so empty strings count when a named one follows."""
+def _names(rom: bytes, start: int, cap: int, width: int = 15) -> int:
+    """How many 0x50-terminated text strings (under `width` bytes each) run on from `start`, at most `cap`. A hack
+    blanks the names of IDs it does not use, so empty strings count when a named one follows."""
     n = named = 0
     while n < cap:
-        end = rom.find(b"\x50", start, start + 15)
+        end = rom.find(b"\x50", start, start + width)
         if end < start or rom[start:end].translate(None, _TEXT):
             break
         n += 1
@@ -138,3 +158,42 @@ def table_counts(rom: bytes) -> dict[str, int]:
         "moves": _names(rom, at["moves"], _MAX_MOVES),
         "types": len(_type_pointers(rom, at["types"], found["types"][0])),
     }
+
+
+def _name_at(rom: bytes, bank: int, addr: int) -> int | None:
+    """File offset of the name (possibly blank) a bank-local pointer leads to, or None when no text string is there."""
+    at = _file_offset(bank, addr)
+    end = rom.find(b"\x50", at, at + 20)
+    return at if 0x4000 <= addr < 0x8000 and end >= at and not rom[at:end].translate(None, _TEXT) else None
+
+
+def _indoor(rom: bytes, bank: int, p: int) -> list[tuple[int, int]] | None:
+    """The 4-byte entries (last map ID, position, name pointer) from `p`, ascending and ended by 0xFF, or None."""
+    entries, last = [], -1
+    while len(rom) > p + 4 and rom[p] > last and rom[p] != 0xFF:
+        if (n := _name_at(rom, bank, int.from_bytes(rom[p + 2 : p + 4], "little"))) is None:
+            return None
+        entries.append((rom[p], n))
+        last, p = rom[p], p + 4
+    return entries if len(entries) >= 10 and rom[p] == 0xFF else None
+
+
+@cache
+def map_locations(rom: bytes) -> tuple[list[int | None], list[tuple[int, int]]] | None:
+    """The Town Map's location names, which the engine keeps in two tables of one bank: one 3-byte entry (position,
+    name pointer) per outdoor map ID (a hack may leave a pointer unused), then 4-byte entries (last map ID, position,
+    name pointer) that name the indoor maps up to that ID, ended by 0xFF. Returns (name offsets by outdoor map ID,
+    [(last map ID, name offset)]), found by that shape, or None."""
+    for at in range(0x4000, len(rom) - 0x100):
+        bank = at // 0x4000
+        if rom[at + 2] & 0xC0 != 0x40 or _name_at(rom, bank, int.from_bytes(rom[at + 1 : at + 3], "little")) is None:
+            continue
+        outdoor = []
+        for k in range(1, 0x100):  # the outdoor table ends where the indoor one starts
+            p = at + 3 * k - 3
+            if rom[p + 2] & 0xC0 != 0x40:
+                break
+            outdoor.append(_name_at(rom, bank, int.from_bytes(rom[p + 1 : p + 3], "little")))
+            if k >= 30 and (indoor := _indoor(rom, bank, p + 3)):
+                return outdoor, indoor
+    return None
