@@ -190,7 +190,7 @@ def map_locations(rom: bytes) -> tuple[list[int | None], list[tuple[int, int]]] 
     [(last map ID, name offset)]), found by that shape, or None."""
     for at in range(0x4000, len(rom) - 0x100):
         bank = at // 0x4000
-        if rom[at + 2] & 0xC0 != 0x40 or _name_at(rom, bank, int.from_bytes(rom[at + 1 : at + 3], "little")) is None:
+        if rom[at + 2] & 0xC0 != 0x40:  # the first pointer may be unused too: it still holds map ID 0
             continue
         outdoor = []
         for k in range(1, 0x100):  # the outdoor table ends where the indoor one starts

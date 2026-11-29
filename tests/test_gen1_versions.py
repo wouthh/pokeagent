@@ -228,6 +228,21 @@ def test_the_town_map_tables_name_outdoor_and_indoor_maps_even_with_an_unused_po
     assert len(outdoor) == len(pointers) and outdoor[2] is None and len(rooms) == 10 and rooms[1][0] == 41
 
 
+def test_the_town_map_keeps_an_unused_first_pointer_so_map_ids_stay_aligned():
+    rom = bytearray(b"\xff" * 0x10000)
+    for at, n in {0x5000: "Alpha Town", 0x5020: "Beta City"}.items():
+        rom[at : at + len(n) + 1] = _text(n)
+    pointers = [0x7F00, 0x5000, 0x5020] + [0x5000] * 31
+    for i, ptr in enumerate(pointers):
+        rom[0x4100 + 3 * i : 0x4100 + 3 * i + 3] = bytes([0x11]) + ptr.to_bytes(2, "little")
+    indoor = 0x4100 + 3 * len(pointers)
+    for i in range(10):
+        rom[indoor + 4 * i : indoor + 4 * i + 4] = bytes([40 + i, 0x11]) + (0x5000).to_bytes(2, "little")
+    rom[indoor + 40] = 0xFF
+    outdoor, _ = gen1_tables.map_locations(bytes(rom))
+    assert len(outdoor) == len(pointers) and outdoor[0] is None and outdoor[2] == 0x5020
+
+
 def test_brown_names_its_places_from_the_rom_and_reports_no_pokedex(find_rom):
     adapter = identify(find_rom("Pokemon Brown 6.1.2.gb").read_bytes())
     assert not adapter.known
