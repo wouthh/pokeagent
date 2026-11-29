@@ -25,6 +25,7 @@ SHORT = "No game state is read for this game; the screenshot shows it."
 ROMS: dict[str, str] = {}  # no dump is known by its hash
 OBSERVATIONS = {"in_game": lambda s: False}  # nothing here tells a game is in progress
 STARTERS: dict = {}  # no starters: the natural style's rules are Pokémon's
+REACT = 60  # frames a screen may take to react to a press (a Gen 2 START menu opens about 40-50 frames after it)
 SIZE = (20, 16)  # a frame is judged on this many gray cells of 4 levels, so animation and noise do not count
 
 
@@ -41,16 +42,16 @@ class Generic:
     _settled = Gen3._settled  # waits for the picture to stand still
     _picture = staticmethod(Gen3._picture)
 
-    def press(self, emu, button: str, hold: int = 6, wait: int = 12) -> None:
-        """Press once the screen has settled, then wait until it reacts and settles again, so the next press lands."""
+    def press(self, emu, button: str, hold: int = 6) -> None:
+        """Press once the screen has settled, then wait until it reacts and settles again, so the next press lands and
+        the screenshot after it shows what the press did."""
         self._settled(emu)
         before = self._picture(emu)
         emu.run([button], hold)
-        emu.run([], wait)
-        for _ in range(wait, 30, 4):
+        for _ in range(hold, REACT, 4):
+            emu.run([], 4)
             if self._picture(emu) != before:
                 break
-            emu.run([], 4)
         self._settled(emu)
 
     @classmethod
