@@ -345,7 +345,7 @@ def test_a_pokedex_that_owns_more_than_it_has_seen_is_not_shown_for_an_unknown_r
     m.put(g.ram.DEX_SEEN, b"\x01")
     assert g.state(m)["dex_owned"] >= 32  # a known dump's flags are its own
     g.known = False
-    g.landmarks = (0, 0x100)  # an unknown ROM names its maps from the landmark table
+    g._areas[(0, 0, bytes(2))] = "TOWN"  # an unknown ROM names its maps from the landmark table
     state = g.state(m)
     assert (state["dex_owned"], state["dex_seen"], state["dex_known"]) == (0, 0, False)
     assert "Pokédex flags are not known" in g.state_text(state)
