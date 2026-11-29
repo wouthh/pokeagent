@@ -70,7 +70,7 @@ def is_name(record: bytes, padded: bool = True) -> bool:
 
 
 def run_length(rom: bytes, base: int, stride: int, width: int | None = None, padded: bool = True) -> int:
-    """How many records of `stride` bytes from `base` hold a name (in their first `width` bytes): where the table ends."""
+    """How many records of `stride` bytes from `base` hold a name (in their first `width` bytes): the table's length."""
     width = width or stride
     count = 0
     while count < MAX_NAMES and base + stride * count + width <= len(rom):
