@@ -377,14 +377,16 @@ def new_run(
     earlier = [json.loads(path.read_text()) for path in (data_dir / "runs").glob("*/run.json")]
     run_dir = data_dir / "runs" / time.strftime("%Y%m%d-%H%M%S")
     run_dir.mkdir(mode=0o700)
+    sha1 = hashlib.sha1(data).hexdigest()
     meta = {
         "objective": objective or adapter.DEFAULT_OBJECTIVE,
-        "check": None if objective else adapter.DEFAULT_CHECK,
+        # the trusted check reads addresses verified only on known dumps; a hack ends by the user's or agent's word
+        "check": None if objective or sha1 not in adapter.ROMS else adapter.DEFAULT_CHECK,
         "success": success,
         "game": adapter.title,
         "family": adapter.FAMILY,
         "rom": str(rom.resolve()),
-        "rom_sha1": hashlib.sha1(data).hexdigest(),
+        "rom_sha1": sha1,
         "core": adapter.CORE,
         "core_options": adapter.CORE_OPTIONS,
         "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
