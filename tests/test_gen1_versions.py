@@ -232,3 +232,13 @@ def test_brown_names_its_places_from_the_rom_and_reports_no_pokedex(find_rom):
     ram = {adapter.ram.PARTY_COUNT: 1, adapter.ram.DEX_OWNED: 0xFF, adapter.ram.DEX_SEEN: 0xFF}
     state = adapter.state(type("Ram", (), {"read": lambda _, a, n: bytes(ram.get(a + i, 0) for i in range(n))})())
     assert (state["dex_owned"], state["dex_seen"], state["dex_known"]) == (0, 0, False)
+
+
+def test_a_type_pointer_whose_low_byte_is_a_letter_is_still_found():
+    rom = bytearray(b"\xff" * 0x8000 * 2)
+    strings = {"Normal": 0x70A0, "Fighting": 0x4100, "Flying": 0x4200}
+    for name, at in strings.items():
+        rom[at : at + len(name) + 1] = _text(name)
+    for i, at in enumerate(strings.values()):
+        rom[0x6000 + 2 * i : 0x6000 + 2 * i + 2] = at.to_bytes(2, "little")
+    assert gen1_tables._types(bytes(rom)) == 0x6000
