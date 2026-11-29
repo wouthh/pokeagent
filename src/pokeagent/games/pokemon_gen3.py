@@ -387,7 +387,7 @@ def decode_mon(raw: bytes, limits: tuple[int, int, int] | None = None) -> dict |
         ):
             return None
         level, _, hp, max_hp = struct.unpack_from("<BBHH", raw, 0x54)
-        if not (0 < level <= 100 and 0 < max_hp >= hp and valid_name(raw[8:18])):
+        if not (0 < level <= 100 and 0 < max_hp >= hp and valid_name(raw[8:18] + b"\xff")):
             return None
     part = {c: bytes(data[order.index(c) * 12 : order.index(c) * 12 + 12]) for c in "GAEM"}
     species, item, exp, bonuses, friendship = struct.unpack_from("<HHIBB", part["G"])
