@@ -229,8 +229,8 @@ and `gen2_crystal_map_names.txt` hold only pret's map constant names.
 - **Counts come from the ROM.** `gen2_tables.table_counts` reads them: species are the length of the base data's
   numbered run (1, 2, 3, ...; the names run must be at least as long), moves are the 0x50-terminated strings that run
   on from POUND (glyphs outside the name set are fine, a control byte or an over-long string ends it), items likewise
-  from MASTER BALL minus the unused IDs, which repeat one placeholder name, and types are the pointer table that ends
-  where its first name begins. The vanilla sizes (251, 249, 251, 28) are only minimums. Gold, Silver, Crystal and
+  from MASTER BALL minus the unused IDs, which repeat one placeholder name, and types are the pointer table's entries that
+  lead to a name. The vanilla sizes (251, 249, 251, 28) are only minimums. Gold, Silver, Crystal and
   Crystal Clear all have exactly those counts (Crystal Clear's move names have glyphs a strict walk rejected). The
   layout probe's species and tileset-bank bounds follow the ROM.
 - **Hacks (Crystal Clear 2.5.1, played live).** Its intro is controller-only: mash A to the character screen (about 75
@@ -918,7 +918,7 @@ From throwaway spikes on 2026-11-27 (Fedora 44 x86_64, bwrap 0.12.0, Claude CLI 
   table layouts and capitalisation. Both have Title Case names, so the scanner does not recognise them; a hack that
   keeps the capitals but moves RAM stops at the layout probe.
 - **2026-11-29: Gen 2 hacks are read from the ROM's contents.** The counterpart of the Gen 1 entry above. Counts come
-  from `table_counts` (base-data run, text runs, the type pointer table's end) instead of 251/249/251/28, so a hack that
+  from `table_counts` (base-data run capped by the species-name run, text runs, the type pointers that lead to a name) instead of 251/249/251/28, so a hack that
   adds species, items, moves or types is named in full; Gold, Silver, Crystal and Crystal Clear still read exactly the
   vanilla counts. The probes' bounds follow the ROM. Crystal Clear was played live: its Pokédex flags and map
   group/number differ from Crystal's, so a ROM that is not a known dump reports the Pokédex unknown when owned is not a
