@@ -184,9 +184,13 @@ def test_the_type_pointer_table_leads_to_its_names_wherever_they_sit():
     table = 0x6000
     for i, at in enumerate(strings.values()):
         rom[table + 2 * i : table + 2 * i + 2] = at.to_bytes(2, "little")
-    rom[table + 8 : table + 10] = b"\xe6\xe6"  # the table's end: not a pointer
+    rom[0x4400:0x4401] = _text("")  # a hack's blank name for an unused type ID
+    rom[0x4500:0x4506] = _text("Ghost")
+    for i, at in enumerate([0x4400, 0x4500, 0x4400], start=4):  # blank, named, then a trailing blank
+        rom[table + 2 * i : table + 2 * i + 2] = at.to_bytes(2, "little")
+    rom[table + 14 : table + 16] = b"\xe6\xe6"  # the table's end: not a pointer
     assert gen1_tables._types(bytes(rom)) == table
-    assert len(gen1_tables._type_pointers(bytes(rom), table, bank)) == 4
+    assert len(gen1_tables._type_pointers(bytes(rom), table, bank)) == 6  # the trailing blank is not a type
 
 
 def test_brown_is_recognised_by_its_contents_and_names_everything_it_has(find_rom):

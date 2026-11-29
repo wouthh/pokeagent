@@ -99,15 +99,19 @@ def _file_offset(bank: int, addr: int) -> int:
 
 
 def _type_pointers(rom: bytes, at: int, bank: int) -> list[int]:
-    """The bank-local pointers of the table at `at` that lead to a text string, up to the first that does not."""
+    """The bank-local pointers of the table at `at` that lead to a text string (a blank one too), up to the first that
+    does not."""
     out = []
     while (
         len(out) < _MAX_TYPES
         and (p := int.from_bytes(rom[at + 2 * len(out) : at + 2 * len(out) + 2], "little")) < 0x8000
     ):
-        if (bank and p < 0x4000) or _names(rom, _file_offset(bank, p), 1) < 1:
+        o = _file_offset(bank, p)
+        if (bank and p < 0x4000) or not (rom[o] == 0x50 or _names(rom, o, 1)):
             break
         out.append(p)
+    while out and rom[_file_offset(bank, out[-1])] == 0x50:  # a blank slot counts only when a named one follows
+        out.pop()
     return out
 
 
