@@ -177,7 +177,8 @@ uv run pokeagent play --from 20261127-205537 --glitches \
 can work on objectives like these. pokeagent cannot check them itself, so the agent reports them complete and you
 confirm. The agent may also suggest objectives of its own for later runs; `pokeagent status` lists them.
 
-The default objective completes when the game reaches the Hall of Fame. A custom objective completes only with your
+The default objective completes when the game reaches the Hall of Fame (on the original games; a ROM hack has no
+built-in check, since its map ids and flags are not verified). A custom objective completes only with your
 `--success` check. Without one, the agent may propose a check or report the objective complete, and the run then
 pauses for you:
 

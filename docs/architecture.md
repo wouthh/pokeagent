@@ -275,7 +275,9 @@ action and the status panel; on by default), `--web [HOST:]PORT` (the same on a 
   `web.jsonl` (the web hook's log) and `.lock` (one pokeagent process per run). Harness issues go to
   `<data dir>/harness-issues.md`.
 - **Objective:** only the adapter's default objective gets its trusted check (Red/Blue: the Hall of Fame map),
-  evaluated before every session once a game is in progress (power-on RAM is noise that could match by chance).
+  evaluated before every session once a game is in progress (power-on RAM is noise that could match by chance), and
+  only on a known dump (its sha1 in the adapter's `ROMS`): a hack's map ids and flags are not verified, so a hack's
+  default objective has no check and ends by the user's or the agent's word.
   A custom objective has only the user's `--success` check, if any (see Objectives below).
 - **`server.py`:** the `game` MCP server on a free 127.0.0.1 port, in a background thread. A per-session bearer
   token is checked before MCP sees a request, and the Host header must name this server. Tools: `get_state`
@@ -940,3 +942,8 @@ From throwaway spikes on 2026-11-27 (Fedora 44 x86_64, bwrap 0.12.0, Claude CLI 
   after a "blocked" step (the encounter can start before the step is taken), and returns "battle" or "dialog" instead.
   Checked live over 70 `walk_to` calls across Route 29 grass in Gold and in Crystal (20 and 16 battles, every one
   reported as "battle", none unreachable); the same sequence failed before.
+- **2026-11-29: No trusted default check on a hack.** The default "finish the game" check names a Hall of Fame map id
+  (Gen 1, Gen 2) or flag (Gen 3) taken from the original games. On a hack those ids can mean another map (Brown) or
+  are replaced by header addresses (Gen 2 hacks), so the check could never hold or could hold on the wrong map. Wout
+  agreed: a run on a ROM that is not a known dump gets the default objective without a check, and pauses on an agent
+  claim like any objective without a check.

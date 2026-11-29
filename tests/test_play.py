@@ -639,6 +639,10 @@ def test_a_relative_run_dir_becomes_absolute(tmp_path, monkeypatch):
 def test_new_runs_record_their_checks_and_settled_runs_do_not_resume(rom_path, tmp_path):
     default = json.loads((new_run(rom_path, None, tmp_path / "a") / "run.json").read_text())
     assert (default["check"], default["success"]) == (DEFAULT_CHECK, None)
+    with pytest.MonkeyPatch.context() as patch:  # the same ROM as a hack: a dump no adapter lists by sha1
+        patch.setattr(Gen1, "ROMS", {})
+        hack = json.loads((new_run(rom_path, None, tmp_path / "hack") / "run.json").read_text())
+    assert (hack["objective"], hack["check"]) == (default["objective"], None)
     badge = {"obs": "badges", "op": ">=", "value": 1}
     run_dir = new_run(rom_path, "earn a badge", tmp_path / "b", badge)
     meta = json.loads((run_dir / "run.json").read_text())
