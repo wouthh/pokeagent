@@ -333,9 +333,7 @@ def test_the_bag_table_and_the_layout_are_found_by_their_shape():
     ewram = bytearray(0x40000)
     for i, (where, size) in enumerate(((0x1000, 5), (0x2000, 6), (0x3000, 7), (0x4000, 8), (0x5000, 9))):
         struct.pack_into("<IHH", ewram, 0x100 + 8 * i, 0x02000000 + where, size, 0)
-    assert find_pockets(bytes(ewram), 10) == [
-        (0x02000000 + w, n) for w, n in ((0x1000, 5), (0x2000, 6), (0x3000, 7), (0x4000, 8), (0x5000, 9))
-    ]
+    assert find_pockets(bytes(ewram), 10) == 0x02000100
     struct.pack_into("<HH", ewram, 0x1000, 11, 1)  # an item the ROM does not name
     assert find_pockets(bytes(ewram), 10) is None
     rom = bytearray(0x1000)
@@ -591,3 +589,20 @@ def test_ruby_yes_no_prompt_reports_the_field_question_not_the_menu_window():
     )
     screen = rs._screen(emu, False, True)
     assert screen["yes_no"] and screen["text"] == ["Save?"]
+
+
+def test_the_bag_follows_the_pocket_table_and_is_unavailable_without_a_layout():
+    adapter = stub_adapter()
+    adapter.items = ["", "POTION"]
+    adapter._scanned, adapter._pockets = True, 0x02000100
+
+    def table(base):  # five pockets of one slot each, the arrays at base
+        return b"".join(struct.pack("<IHH", base + 4 * i, 1, 0) for i in range(5))
+
+    slots = {0x02001000: struct.pack("<HH", 1, 2), 0x02002000: struct.pack("<HH", 1, 5)}
+    emu = StubEmu(**{"x2000100": table(0x02001000), "x2001000": slots[0x02001000], "x2002000": slots[0x02002000]})
+    assert adapter._bag(emu, 0, 0)[0]["qty"] == 2
+    emu = StubEmu(**{"x2000100": table(0x02002000), "x2001000": slots[0x02001000], "x2002000": slots[0x02002000]})
+    assert adapter._bag(emu, 0, 0)[0]["qty"] == 5  # the save blocks moved: the arrays are read where the table says
+    adapter._pockets, adapter.layout = None, type("NoLayout", (), {"POCKETS": None})
+    assert adapter._bag(emu, 0, 0) is None
