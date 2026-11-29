@@ -332,6 +332,18 @@ def test_a_rom_that_is_not_a_known_dump_names_maps_by_their_headers_from_the_fir
     assert g.state(m)["map_id"] == 0x256B6C and g._position(m)[0] == 0x256B6C
 
 
+def test_the_hall_of_fame_check_holds_on_a_rom_whose_map_ids_are_addresses():
+    g, m = fake_adapter(), started_game()
+    g.known = False
+    m.put(g.ram.MAP_ATTRIBUTES, bytes([0x25, 1, 0, 0x60, 0x6E]))
+    g._areas[(0x25, 1, b"\x60\x6e")] = ""  # the fake ROM has no landmark table
+    m.put(g.ram.MAP_GROUP, bytes([16, 8]))
+    state = g.state(m)
+    assert state["map_id"] > 0xFFFF and g.observations(state)["hall_of_fame"] is True
+    m.put(g.ram.MAP_GROUP, bytes([1, 7]))
+    assert g.observations(g.state(m))["hall_of_fame"] is False
+
+
 def test_a_known_dump_keeps_its_group_and_number():
     g, m = fake_adapter(), started_game()
     for ptr in (0x6E60, 0x6B6C):
@@ -396,7 +408,8 @@ def test_find_tables_rejects_other_data():
 
 def test_hall_of_fame_is_the_default_check():
     assert HALL_OF_FAME == 0x1008
-    assert Gen2.DEFAULT_CHECK == {"obs": "map_id", "op": "==", "value": HALL_OF_FAME}
+    assert Gen2.DEFAULT_CHECK == {"obs": "hall_of_fame", "op": "==", "value": True}
+    assert "hall_of_fame" in Gen2.OBSERVATIONS
     assert CORE_OPTIONS == {"sameboy_model": "Game Boy Color", "sameboy_rtc": "accurate"}
 
 

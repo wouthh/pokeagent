@@ -43,9 +43,11 @@ FAMILY = "pokemon-gen2"
 CORE = "sameboy"
 # All three run on the colour hardware (Crystal needs it). The in-game clock runs on emulated time, not the host's.
 CORE_OPTIONS = {"sameboy_model": "Game Boy Color", "sameboy_rtc": "accurate"}
-HALL_OF_FAME = 0x1008  # map id = group << 8 | number: group 16, map 8
+# group << 8 | number: group 16, map 8. The state's `hall_of_fame` reads it, whatever `map_id` is.
+HALL_OF_FAME = 0x1008
 DEFAULT_OBJECTIVE = "Finish the game: defeat the Elite Four and the Champion and enter the Hall of Fame."
-DEFAULT_CHECK = {"obs": "map_id", "op": "==", "value": HALL_OF_FAME}
+DEFAULT_CHECK = {"obs": "hall_of_fame", "op": "==", "value": True}
+OBSERVATIONS = OBSERVATIONS | {"hall_of_fame": lambda s: s["hall_of_fame"]}
 # the starters (species number: type ids) and the type ids a team can draw (all but BIRD and the unused ids)
 STARTERS = {152: (0x16,), 155: (0x14,), 158: (0x15,)}
 TEAM_TYPES = (0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x07, 0x08, 0x09, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B)
@@ -347,6 +349,10 @@ class Gen2(Gen1):
             self._areas[key] = name
         return self._areas[key]
 
+    @staticmethod
+    def observations(state: dict) -> dict:
+        return {name: read(state) for name, read in OBSERVATIONS.items()}
+
     # ---- state ----
 
     def screen_tiles(self, emu: Emulator) -> bytes:  # the tile map's address depends on the game
@@ -452,6 +458,7 @@ class Gen2(Gen1):
         time = read(ram.TIME_OF_DAY, 1)[0]
         state = {
             "map_id": map_id,
+            "hall_of_fame": group << 8 | number == HALL_OF_FAME,
             "map": self.map_name(emu, map_id) if in_game else f"map {group}:{number}",
             "x": x,
             "y": y,
