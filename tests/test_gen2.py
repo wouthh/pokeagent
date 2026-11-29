@@ -377,6 +377,18 @@ def test_counts_pass_the_vanilla_minimum_and_ignore_padding_before_the_type_name
     assert counts["species"] == 252 and counts["types"] == 3
 
 
+def test_type_names_may_use_any_gen2_glyph():
+    enc = gen2_tables._enc
+    names = [enc(n) + b"\x50" for n in ("NORMAL", "FIGHTING", "FLYING", "Pokémon", "GHOST")]
+    rom = bytearray(0x8000)
+    addr = 0x4100
+    for i, n in enumerate(names):
+        rom[0x4000 + 2 * i : 0x4002 + 2 * i] = addr.to_bytes(2, "little")
+        rom[addr : addr + len(n)] = n
+        addr += len(n)
+    assert len(gen2_tables._type_pointers(bytes(rom), 0x4000, 1)) == 5  # é is 0xEA, not Gen 1 text
+
+
 def test_find_tables_rejects_other_data():
     assert find_tables(bytes(0x20000)) is None
     assert not Gen2.recognises(bytes(0x20000))
