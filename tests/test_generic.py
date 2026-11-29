@@ -87,6 +87,23 @@ def live():
         yield Game(emu, identify(rom))
 
 
+def test_press_waits_for_a_slow_screen_to_react():
+    class Slow:  # its screen changes 50 frames after a press, like a menu that takes its time to open
+        t, pressed = 0, None
+
+        def run(self, buttons, frames):
+            if buttons and self.pressed is None:
+                self.pressed = self.t
+            self.t += frames
+
+        def frame(self):
+            return Image.new("L", (4, 4), 255 if self.pressed is not None and self.t >= self.pressed + 50 else 0)
+
+    emu = Slow()
+    Generic(ACID2.read_bytes()).press(emu, "start")
+    assert emu.frame().getpixel((0, 0)) == 255  # the screenshot after the press shows its effect
+
+
 def test_press_reports_with_a_screenshot_and_the_other_macros_refuse(live):
     text, png = live.act("press", button="start", times=2)
     assert text.startswith("press: pressed start x2\nChanged: ")
