@@ -684,7 +684,8 @@ class Gen3:
         x, y = struct.unpack_from("<hh", ewram, sb1 - 0x02000000)
         objects = gen3_layout.find_objects(ewram, x, y)
         avatar = objects and objects + base.AVATAR - base.OBJECTS
-        if avatar and not (ewram[avatar - 0x02000000] and ewram[avatar - 0x02000000 + 7] == ewram[sb2 - 0x02000000 + 8]):
+        at, gender = avatar and avatar - 0x02000000, ewram[sb2 - 0x02000000 + 8]
+        if avatar and not (ewram[at] and ewram[at + 7] == gender):
             avatar = None  # the avatar's flags are set and its gender is the player's
         key = gen3_layout.find_key(ewram, sb1, sb2, base.MONEY)
         found = dict(
