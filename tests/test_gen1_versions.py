@@ -218,6 +218,7 @@ def test_the_town_map_tables_name_outdoor_and_indoor_maps_even_with_an_unused_po
     for i, ptr in enumerate(pointers):
         rom[table + 3 * i : table + 3 * i + 3] = bytes([0x11]) + ptr.to_bytes(2, "little")
     rom[0x7F00:0x7F02] = b"\xff\xff"
+    rom[0x6000:0x6003] = b"\x21\x00\x41"  # the code that loads the table
     indoor = table + 3 * len(pointers)
     for i in range(10):
         rom[indoor + 4 * i : indoor + 4 * i + 4] = bytes([40 + i, 0x11]) + (0x5000 + 0x20 * (i % 2)).to_bytes(
@@ -239,8 +240,38 @@ def test_the_town_map_keeps_an_unused_first_pointer_so_map_ids_stay_aligned():
     for i in range(10):
         rom[indoor + 4 * i : indoor + 4 * i + 4] = bytes([40 + i, 0x11]) + (0x5000).to_bytes(2, "little")
     rom[indoor + 40] = 0xFF
+    rom[0x6000:0x6003] = b"\x21\x00\x41"
     outdoor, _ = gen1_tables.map_locations(bytes(rom))
     assert len(outdoor) == len(pointers) and outdoor[0] is None and outdoor[2] == 0x5020
+
+
+def _town_map_rom(before=b""):
+    rom = bytearray(b"\xff" * 0x10000)
+    for at, n in {0x5000: "Alpha Town", 0x5020: "Beta City"}.items():
+        rom[at : at + len(n) + 1] = _text(n)
+    table = 0x4100
+    rom[table - len(before) : table] = before
+    pointers = [0x5000, 0x5020] + [0x5000] * 32
+    for i, ptr in enumerate(pointers):
+        rom[table + 3 * i : table + 3 * i + 3] = bytes([0x11]) + ptr.to_bytes(2, "little")
+    indoor = table + 3 * len(pointers)
+    for i in range(10):
+        rom[indoor + 4 * i : indoor + 4 * i + 4] = bytes([40 + i, 0x11]) + (0x5000).to_bytes(2, "little")
+    rom[indoor + 40] = 0xFF
+    rom[0x6000:0x6003] = b"\x21\x00\x41"  # the code that loads the table: ld hl, 0x4100
+    return bytes(rom)
+
+
+def test_the_town_map_start_is_the_one_the_code_loads():
+    assert gen1_tables.map_locations(_town_map_rom()) is not None
+    outdoor, _ = gen1_tables.map_locations(_town_map_rom(b"\x11\x00\x50"))
+    assert len(outdoor) == 34 and outdoor[1] == 0x5020
+
+
+def test_a_town_map_scan_near_the_end_of_the_rom_stays_in_bounds():
+    rom = bytearray(b"\xff" * 0x10000)
+    rom[-400:] = b"\x40" * 400
+    assert gen1_tables.map_locations(bytes(rom)) is None
 
 
 def test_brown_names_its_places_from_the_rom_and_reports_no_pokedex(find_rom):
