@@ -353,6 +353,30 @@ def test_a_pokedex_that_owns_more_than_it_has_seen_is_not_shown_for_an_unknown_r
     assert g.state(m)["dex_known"] and g.state(m)["dex_owned"] == 1
 
 
+def test_counts_pass_the_vanilla_minimum_and_ignore_padding_before_the_type_names(monkeypatch):
+    enc = gen2_tables._enc
+    names = b"".join(enc(f"MON{i:03d}".replace("MON", "M")[:9]).ljust(10, b"\x50")[:10] for i in range(252))
+    base = b"".join(bytes([i + 1]) + bytes(31) for i in range(252))
+    texts = [b"NORMAL", b"FIGHTING", b"FLYING"]
+    rom = bytearray(0x20000)
+    rom[0x1000 : 0x1000 + len(names)] = names
+    rom[0x2000 : 0x2000 + len(base)] = base
+    strings, addr = b"", 0x4100  # the names sit 0x100 after their pointers, with padding between
+    for i, text in enumerate(texts):
+        rom[0x4000 + 2 * i : 0x4002 + 2 * i] = addr.to_bytes(2, "little")
+        strings, addr = strings + enc(text.decode()) + b"\x50", addr + len(text) + 1
+    rom[0x4100 : 0x4100 + len(strings)] = strings
+    found = {
+        k: gen2_tables.where(v)
+        for k, v in {"species": 0x1000, "items": 0x5000, "moves": 0x6000, "types": 0x4000, "base_data": 0x2000}.items()
+    }
+    monkeypatch.setattr(gen2_tables, "find_tables", lambda _rom: found)
+    monkeypatch.setattr(gen2_tables, "_item_names", lambda *_: [])
+    monkeypatch.setattr(gen2_tables, "_strings", lambda *_: [])
+    counts = gen2_tables.table_counts.__wrapped__(bytes(rom))
+    assert counts["species"] == 252 and counts["types"] == 3
+
+
 def test_find_tables_rejects_other_data():
     assert find_tables(bytes(0x20000)) is None
     assert not Gen2.recognises(bytes(0x20000))

@@ -8,13 +8,13 @@ the landmark table by its first two entries. A ROM where any of them is missing 
 
 The vanilla sizes are only minimums. `table_counts` reads each count from the ROM: the species are the base data's
 numbered run, the moves and items the strings that run on from the first name (the item list's unused slots repeat one
-placeholder, which is not an item) and the types the pointer table that ends where its first name begins.
+placeholder, which is not an item) and the types the pointer table's entries that lead to a name.
 """
 
 import re
 from functools import cache
 
-from pokeagent.games.gen1_tables import Where, _file_offset, where
+from pokeagent.games.gen1_tables import Where, _file_offset, _type_pointers, where
 
 _LETTERS = {chr(65 + i): 0x80 + i for i in range(26)} | {chr(97 + i): 0xA0 + i for i in range(26)}
 _CHARS = _LETTERS | {" ": 0x7F, "é": 0xEA, "♂": 0xEF, "♀": 0xF5, ".": 0xE8, "-": 0xE3, "'": 0xE0, "?": 0xE6}
@@ -27,6 +27,7 @@ SPECIES_COUNT, ITEM_COUNT, MOVE_COUNT, TYPE_COUNT, BASE_SIZE = 251, 249, 251, 0x
 EGG = 0xFD  # the species byte of an Egg: a species list cannot reach it
 _MAX_ID = 255  # an item or move ID is one byte
 _SPECIES_RUN = re.compile(f"(?:{_RECORD}){{{SPECIES_COUNT}}}".encode())
+_SPECIES_MORE = re.compile(f"(?:{_RECORD})+".encode())  # the same run without the vanilla count: a hack may add species
 # CollisionPermissionTable: 256 bytes, walls at 7 and 0xF, talk-walls (cut trees, counters) at 0x12 and 0x15 and so on
 _PERMISSIONS = bytes.fromhex("000000000000000f000000000000000f00001f00001f000000001f00001f0000")
 # Landmarks: entry 0 (the "special" landmark) is x, y = 0, 0; entry 1 is New Bark Town at 0x94, 0x74; each ends with the
@@ -113,11 +114,10 @@ def table_counts(rom: bytes) -> dict[str, int]:
     if found is None:
         raise ValueError("not an English Gen 2 game")
     at = {k: _file_offset(*v) for k, v in found.items()}
-    names = _SPECIES_RUN.match(rom.translate(_CLASS), at["species"])
-    first = int.from_bytes(rom[at["types"] : at["types"] + 2], "little")  # the names follow the pointer table
+    names = _SPECIES_MORE.match(rom.translate(_CLASS), at["species"])
     return {
         "species": min(_base_run(rom, at["base_data"]), len(names.group()) // 10),
         "items": len(_item_names(rom, at["items"])),
         "moves": len(_strings(rom, at["moves"])),
-        "types": (first - found["types"][1]) // 2,
+        "types": len(_type_pointers(rom, at["types"], found["types"][0])),
     }
