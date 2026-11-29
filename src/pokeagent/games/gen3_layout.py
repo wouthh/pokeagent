@@ -108,6 +108,8 @@ def find_party(ewram: bytes, decode, name: bytes, trainer_id: bytes) -> tuple[in
     def mon(at: int) -> bool:
         return bool(decode(ewram[at : at + 100]))
 
+    name = name[:7]  # the trainer name field is seven bytes; byte 0x1B holds markings, not a terminator
+
     for at in range(4, len(ewram) - 600, 4):
         first = ewram[at : at + 100]
         if first[4:8] != trainer_id or first[0x14 : 0x14 + len(name)] != name or not mon(at):
