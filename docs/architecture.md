@@ -174,7 +174,8 @@ pokefirered symbol files, by family (`rs`, `e`, `frlg`); names come from the use
   save block pointers (block 2 opens with a name and gender, block 1 with a position inside the map; either order), the
   main callback struct (most referenced), the object events (the player at the map position + 7), the money key and the
   party (the player's trainer ID and name, plus the count byte). Anything not found is None and reads as nothing: ROWE
-  then has no dialog text, prompts, battle details, badges or Pokédex, and `advance_text` refuses. The overworld callback
+  then has no dialog text, prompts, battle details, badges or Pokédex, and `advance_text` refuses; its state lists
+  `screen text` as unverified, so every action result carries a screenshot, as without an adapter. The overworld callback
   of a hack is learned from a step that moved the player, so full-screen menus read as `menu`.
 - **RAM layouts** (`LAYOUTS`): fixed save blocks in Ruby and Sapphire, pointers to them in Emerald and FireRed/LeafGreen
   (the pointers move, so every `state` dereferences them). The layout probe checks that `gMain.callback2` is a ROM
