@@ -225,8 +225,24 @@ and `gen2_crystal_map_names.txt` hold only pret's map constant names.
   names Gold, Silver and Crystal 1.1; any other dump is "Gen 2 ROM (header title X)". The header (title `PM_CRYSTAL` or
   the colour-only flag) picks Crystal's WRAM layout, else Gold/Silver's; the first `state` of a running game checks
   the guess against the game's invariants and says the layout is unverified if none fits (as Gen 1). Crystal 1.0, the
-  Australian Crystal and Crystal Clear take this path and are unverified: Crystal Clear's tables were found by the scan
-  and its tile map address held, but its custom intro was not passed, so no gameplay was checked.
+  Australian Crystal and Crystal Clear take this path (see the next two entries).
+- **Counts come from the ROM.** `gen2_tables.table_counts` reads them: species are the length of the base data's
+  numbered run (1, 2, 3, ...; the names run must be at least as long), moves are the 0x50-terminated strings that run
+  on from POUND (glyphs outside the name set are fine, a control byte or an over-long string ends it), items likewise
+  from MASTER BALL minus the unused IDs, which repeat one placeholder name, and types are the pointer table that ends
+  where its first name begins. The vanilla sizes (251, 249, 251, 28) are only minimums. Gold, Silver, Crystal and
+  Crystal Clear all have exactly those counts (Crystal Clear's move names have glyphs a strict walk rejected). The
+  layout probe's species and tileset-bank bounds follow the ROM.
+- **Hacks (Crystal Clear 2.5.1, played live).** Its intro is controller-only: mash A to the character screen (about 75
+  presses), RIGHT four times to the DONE tab, A (enter), A (SAVE), then mash A through the starter (Bulbasaur), the
+  nickname and name screens to the bedroom. Verified: tile map, player and rival name, party (species, level, HP, moves,
+  held item, DVs), bag (it has a DEX TRACKER), money (3000), badges (0 only), a wild battle (species, level, HP), time of
+  day and the landmark name of each map, which comes from the ROM's own map header rows. Wrong: the Pokédex flags
+  (every species reads owned at the start while seen is 1 and then counts up) and the map group and number (`1:1` on
+  every map). So `state` reports `dex_known` False with no counts (as on a Gen 1 hack) on any ROM that is not a known
+  dump and owns a species it has not seen, and `map_id` becomes the map header's ROM address (`bank << 16 | pointer`,
+  from `wMapAttributes`) as soon as one id is seen on two maps (the first state of a game still says `1:1`; known
+  dumps never switch). Badges beyond 0 were not exercised.
 - **Core.** `{"sameboy_model": "Game Boy Color", "sameboy_rtc": "accurate"}` for all three (Crystal is colour-only; the
   accurate clock keeps checkpoints and fixtures deterministic). A game started from a `--sav` has no `.rtc` file: the
   clock starts at a fixed Sunday morning on emulated time and Continue shows no clock prompt (checked for Gold and
@@ -899,6 +915,14 @@ From throwaway spikes on 2026-11-27 (Fedora 44 x86_64, bwrap 0.12.0, Claude CLI 
   other addresses); Radical Red keeps FireRed's RAM but stores Pokémon unencrypted in a fixed block order with other
   table layouts and capitalisation. Both have Title Case names, so the scanner does not recognise them; a hack that
   keeps the capitals but moves RAM stops at the layout probe.
+- **2026-11-29: Gen 2 hacks are read from the ROM's contents.** The counterpart of the Gen 1 entry above. Counts come
+  from `table_counts` (base-data run, text runs, the type pointer table's end) instead of 251/249/251/28, so a hack that
+  adds species, items, moves or types is named in full; Gold, Silver, Crystal and Crystal Clear still read exactly the
+  vanilla counts. The probes' bounds follow the ROM. Crystal Clear was played live: its Pokédex flags and map
+  group/number differ from Crystal's, so a ROM that is not a known dump reports the Pokédex unknown when owned is not a
+  subset of seen (sound here: the game sets both together) and names a map by its header's ROM address once
+  group/number are seen repeating. Ruled out: a Crystal Clear entry, a sha1 gate, and showing addresses that could not
+  be checked. The Spaceworld demo (issue #50) and Japanese Green are untouched.
 - **2026-11-29: Gen 2 uses the emulated clock.** Wout wants checkpoints, validation states and fixtures deterministic,
   so the SameBoy core runs with `sameboy_rtc: accurate`: the in-game clock follows emulated time, not the host's. A
   `--sav` has no `.rtc` file; the game continues from a fixed default time without a prompt.

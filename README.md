@@ -23,7 +23,9 @@ language. It keeps what it learns, and it builds and validates its own tools whe
 - **Gen 2:** Pokémon Gold (sha1 `d8b8a3600a465308c9953dfa04f0081c05bdcb94`), Silver
   (`49b163f7e57702bc939d642a18f591de55d92dae`) and Crystal 1.1 (`f2f52230b536214ef7c9924f483392993e226cfb`), English,
   verified live. Other builds on their engine (Crystal 1.0 and the Australian release, hacks such as Crystal Clear) are
-  recognised by scanning the ROM and checked against the running game's memory, but unverified. The Spaceworld 1997
+  recognised by scanning the ROM (every table and its count come from the ROM's own contents) and checked against the
+  running game's memory. Crystal Clear 2.5.1 was played from power-on to its first route: party, bag, money and battle
+  read correctly, its Pokédex flags and map group and number do not (the state says so). The Spaceworld 1997
   demo is a different engine and is not supported. Gen 2 runs on the Game Boy Color core model with the in-game clock on
   emulated time.
 - **First use case:** Pokémon Red/Blue. The first long-term benchmark is finishing a whole

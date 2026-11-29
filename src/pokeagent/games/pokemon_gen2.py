@@ -22,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from pokeagent.emulator.client import Emulator
-from pokeagent.games.gen2_tables import find_tables
+from pokeagent.games.gen2_tables import EGG, SPECIES_COUNT, find_tables, table_counts
 from pokeagent.games.pokemon_gen1 import (
     DIRECTIONS,
     FACING_CODES,
@@ -147,7 +147,7 @@ RAM_LAYOUTS = {
         "SCRIPT_RUNNING": 0xD438,
     },
 }
-SPECIES_COUNT, EGG, PARTY_MON_SIZE = 251, 0xFD, 0x30
+PARTY_MON_SIZE = 0x30
 # The in-game save in cartridge RAM bank 1 (pret sCheckValue1 .. sCheckValue2): SAVE_SIZE bytes, the first check value
 # (99) just before the data, the data (`SAVE_MAIN`), its 16-bit little-endian sum, then the second check value (127).
 SAVE_SIZE, CHECK_1, CHECK_2, NAME_AT = 0x8000, 99, 127, 0x200B
@@ -176,16 +176,16 @@ PERMISSION_WATER = 1
 TIMES_OF_DAY = ("morning", "day", "night")
 
 
-def layout_problems(read, layout: dict[str, int]) -> list[str]:
+def layout_problems(read, layout: dict[str, int], banks: int = 128, species_count: int = SPECIES_COUNT) -> list[str]:
     """The RAM invariants a loaded game breaks under `layout` (none: it fits). Needs a game in progress: power-on RAM
-    is noise and fails every layout. `read(addr, n) -> bytes`."""
+    is noise and fails every layout. `read(addr, n) -> bytes`; `banks` and `species_count` are the ROM's own."""
     bad = []
     name = read(layout["PLAYER_NAME"], 11)
     end = name.find(0x50)
     if not (1 <= end <= 10 and all(0x7F <= b <= 0xF5 for b in name[:end])):
         bad.append("player name")
     count, species = read(layout["PARTY_COUNT"], 1)[0], read(layout["PARTY_COUNT"] + 1, 7)
-    if count > 6 or species[count] != 0xFF or not all(1 <= b <= SPECIES_COUNT or b == EGG for b in species[:count]):
+    if count > 6 or species[count] != 0xFF or not all(1 <= b <= species_count or b == EGG for b in species[:count]):
         bad.append("party list")
     items = read(layout["NUM_ITEMS"], 1)[0]
     if items > 20 or read(layout["NUM_ITEMS"] + 1 + 2 * items, 1)[0] != 0xFF:
@@ -195,7 +195,7 @@ def layout_problems(read, layout: dict[str, int]) -> list[str]:
         bad.append("map header")
     t = read(layout["TILESET"], 9)
     blocks, collision = int.from_bytes(t[4:6], "little"), int.from_bytes(t[7:9], "little")
-    if not (0 < t[3] < 128 and 0x4000 <= blocks < 0x8000 and 0x4000 <= collision < 0x8000):
+    if not (0 < t[3] < banks and 0x4000 <= blocks < 0x8000 and 0x4000 <= collision < 0x8000):
         bad.append("tileset pointers")
     return bad
 
@@ -266,18 +266,24 @@ class Gen2(Gen1):
         self.rom = rom
         self.layout_checked = False  # set once a running game has confirmed (or replaced) the base game
         self._set_base(header.startswith("PM_CRYSTAL") or rom[0x143] == 0xC0)  # Crystal is colour-only
-        self.species = [self.decode(self._rom(tables["species"], 2510)[i * 10 : i * 10 + 10]) for i in range(251)]
-        self.items = self._names(tables["items"], 249)
-        self.moves = self._names(tables["moves"], 251)
+        counts = table_counts(rom)  # what the ROM itself holds: a hack may add species, items, moves and types
+        names = self._rom(tables["species"], counts["species"] * 10)
+        self.species = [self.decode(names[i * 10 : i * 10 + 10]) for i in range(counts["species"])]
+        self.items = self._names(tables["items"], counts["items"])
+        self.moves = self._names(tables["moves"], counts["moves"])
         bank, _ = tables["types"]
-        pointers = self._rom(tables["types"], 2 * 0x1C)
-        self.types = [self._names((bank, pointers[2 * i] | pointers[2 * i + 1] << 8), 1)[0] for i in range(0x1C)]
+        pointers = self._rom(tables["types"], 2 * counts["types"])
+        self.types = [
+            self._names((bank, pointers[2 * i] | pointers[2 * i + 1] << 8), 1)[0] for i in range(counts["types"])
+        ]
         self.base_data = tables["base_data"]
         self.permissions = self._rom(tables["permissions"], 256)
         self.landmarks = tables["landmarks"]
         names = [f"TM{n:02d}" for n in range(1, 51)] + [f"HM{n:02d}" for n in range(1, 8)]
         self.tm_items = [self.items.index(n) + 1 for n in names] if all(n in self.items for n in names) else []
         self._areas: dict = {}
+        self._ids: dict[int, int] = {}  # map id -> the map header's address, seen while a game runs
+        self.ids_track = True  # False once one id is seen on two maps: the ROM does not keep group and number
 
     def _set_base(self, crystal: bool) -> None:
         """Select what depends on the base game: the RAM layout, the save layout and the map names."""
@@ -295,7 +301,8 @@ class Gen2(Gen1):
         """Once a game runs, confirm the WRAM layout the header suggested, or switch to the one that fits (hacks)."""
         if self.layout_checked:
             return
-        fits = [name for name, layout in RAM_LAYOUTS.items() if not layout_problems(emu.read, layout)]
+        banks, species = len(self.rom) // 0x4000, len(self.species)
+        fits = [n for n, layout in RAM_LAYOUTS.items() if not layout_problems(emu.read, layout, banks, species)]
         if self.layout in fits or len(fits) == 1:
             self._set_base((self.layout if self.layout in fits else fits[0]) == "crystal")
             self.layout_checked = True
@@ -313,7 +320,17 @@ class Gen2(Gen1):
         if name := self.map_names.get(map_id):
             return name
         area = self._area(emu.read(self.ram.MAP_ATTRIBUTES, 5))
-        return f"{area + ' ' if area else ''}(map {map_id >> 8}:{map_id & 255})"
+        ids = f"{map_id >> 16:#04x}:{map_id & 0xFFFF:#06x}" if map_id > 0xFFFF else f"{map_id >> 8}:{map_id & 255}"
+        return f"{area + ' ' if area else ''}(map {ids})"
+
+    def _map_id(self, emu: Emulator, group_number: int) -> int:
+        """`group << 8 | number`, unless this ROM is seen to give two maps one id (Crystal Clear reads 1:1 on every
+        map): then the id is the ROM address of the map's header (bank << 16 | pointer), which names one map."""
+        header = emu.read(self.ram.MAP_ATTRIBUTES, 5)
+        key = header[0] << 16 | int.from_bytes(header[3:5], "little")
+        if self.layout_checked and not self.known and self._ids.setdefault(group_number, key) != key:
+            self.ids_track = False
+        return group_number if self.ids_track else key
 
     def _area(self, attributes: bytes) -> str:
         """The landmark name of the map whose attribute pointer is (bank, address): the map's row in the ROM's map
@@ -329,7 +346,7 @@ class Gen2(Gen1):
                 where = self._offset(self.landmarks) + 4 * landmark
                 pointer_at = int.from_bytes(self.rom[where + 2 : where + 4], "little")
                 start = self._offset((self.landmarks[0], pointer_at))
-                name = self.decode(self.rom[start : self.rom.index(0x50, start)]).strip()
+                name = self.decode(self.rom[start : self.rom.index(0x50, start)]).replace("·", " ").strip()
             self._areas[key] = name
         return self._areas[key]
 
@@ -387,7 +404,7 @@ class Gen2(Gen1):
         ram = self.ram
         group, number, y, x = read(ram.MAP_GROUP, 4)
         height, width = read(ram.MAP_HEIGHT, 2)
-        map_id = group << 8 | number
+        map_id = self._map_id(emu, group << 8 | number)
         tiles = self.screen_tiles(emu)
         facing = FACING_CODES.get(read(ram.FACING, 1)[0] & 0x0C, "?")
         party = []
@@ -431,7 +448,10 @@ class Gen2(Gen1):
                 "enemy_max_hp": int.from_bytes(e[0x12:0x14]),
             }
         johto, kanto = read(ram.BADGES, 2)
-        owned = read(ram.DEX_OWNED, 32)
+        owned, seen = read(ram.DEX_OWNED, 32), read(ram.DEX_SEEN, 32)
+        # A Pokémon is owned only once seen. A ROM that is not a known dump may keep its flags elsewhere (Crystal Clear
+        # shows every species owned at the start): then report no Pokédex rather than counts that may be other bytes.
+        dex_known = self.known or not self._flag_bits(owned) & ~self._flag_bits(seen)
         time = read(ram.TIME_OF_DAY, 1)[0]
         state = {
             "map_id": map_id,
@@ -451,9 +471,9 @@ class Gen2(Gen1):
             "badge_bits": johto | kanto << 8,
             "badge_max": 16,
             "badge_note": f" (Johto {johto.bit_count()}, Kanto {kanto.bit_count()})",
-            "dex_owned": (sum(b.bit_count() for b in owned[:31]) + (owned[31] & 7).bit_count()) if party else 0,
-            "dex_seen": sum(b.bit_count() for b in read(ram.DEX_SEEN, 31))
-            + (read(ram.DEX_SEEN + 31, 1)[0] & 7).bit_count(),
+            "dex_owned": self._flags(owned) if party and dex_known else 0,
+            "dex_seen": self._flags(seen) if dex_known else 0,
+            "dex_known": dex_known,
             "battle": battle,
             "in_game": in_game,
             "layout_unverified": in_game and not self.layout_checked,
@@ -462,9 +482,16 @@ class Gen2(Gen1):
             state["time_of_day"] = TIMES_OF_DAY[time]
         return state
 
+    def _flag_bits(self, raw: bytes) -> int:
+        """The Pokédex flags of the species this ROM has (the bits after the last one are unused)."""
+        return int.from_bytes(raw, "little") & (1 << len(self.species)) - 1
+
+    def _flags(self, raw: bytes) -> int:
+        return self._flag_bits(raw).bit_count()
+
     def base_types(self, species: int) -> list[str]:
         """The species' types from the ROM's base data (the party struct does not hold them)."""
-        if not 1 <= species <= SPECIES_COUNT:
+        if not 1 <= species <= len(self.species):
             return []
         first, second = self._rom((self.base_data[0], self.base_data[1] + (species - 1) * 32 + 7), 2)
         return list(dict.fromkeys(self.types[t] for t in (first, second) if t < len(self.types)))
@@ -559,7 +586,7 @@ class Gen2(Gen1):
 
     def _position(self, emu: Emulator) -> tuple[int, int, int]:
         group, number, y, x = emu.read(self.ram.MAP_GROUP, 4)
-        return group << 8 | number, x, y
+        return self._map_id(emu, group << 8 | number), x, y
 
     def _moving(self, emu: Emulator) -> bool:
         return emu.read(self.ram.WALKING, 1)[0] != 0xFF  # the player object's walking field is 0xFF when standing

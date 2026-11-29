@@ -7,8 +7,8 @@ import pytest
 
 from pokeagent.emulator.client import Emulator
 from pokeagent.emulator.cores import core_path
-from pokeagent.games import identify
-from pokeagent.games.gen2_tables import find_tables
+from pokeagent.games import gen2_tables, identify
+from pokeagent.games.gen2_tables import find_tables, table_counts
 from pokeagent.games.pokemon_gen1 import Gen1
 from pokeagent.games.pokemon_gen2 import (
     CORE_OPTIONS,
@@ -155,6 +155,7 @@ class Memory:
 
 def fake_adapter(layout: str = "gold-silver") -> Gen2:
     g = object.__new__(Gen2)
+    g._ids, g.ids_track = {}, True
     g.known, g.crystal, g.layout, g.layout_checked, g.tm_items, g._areas = (
         True,
         layout == "crystal",
@@ -305,6 +306,55 @@ def test_save_layouts_differ_per_game():
     assert not fake_adapter("crystal").save_complete(make_sram("gold-silver"))
 
 
+def test_names_run_to_the_end_of_their_text_whatever_glyphs_they_use():
+    text = b"".join(bytes([0x80 + i, 0x40, 0x30]) + b"\x50" for i in range(5)) + b"\x00\x01"  # glyphs outside the set
+    assert len(gen2_tables._strings(text, 0)) == 5  # the control byte ends the list
+    items = [b"ITEM1", b"ITEM2", b"HM07", b"UNUSED", b"UNUSED", b"UNUSED"]
+    rom = b"".join(i + b"\x50" for i in items) + b"\x00"
+    assert gen2_tables._item_names(rom, 0) == items[:3]  # the unused IDs share one placeholder
+    rom = b"".join(i + b"\x50" for i in [b"A", b"B", b"C"]) + b"\x00"
+    assert gen2_tables._item_names(rom, 0) == [b"A", b"B", b"C"]
+
+
+def test_the_base_data_run_counts_the_species():
+    rom = b"".join(bytes([n]) + bytes(31) for n in range(1, 256)) + bytes(32)
+    assert gen2_tables._base_run(rom, 0) == 0xFC  # an Egg is 0xFD, so a species list stops before it
+    assert gen2_tables._base_run(rom[: 32 * 10], 0) == 10 and gen2_tables._base_run(rom, 32 * 9 + 5) == 0
+
+
+def test_a_rom_whose_map_ids_do_not_follow_the_map_is_told_by_its_headers():
+    g = fake_adapter()
+    g.known, m = False, started_game()
+    header = lambda bank, ptr: m.put(g.ram.MAP_ATTRIBUTES, bytes([bank, 1, 0]) + ptr.to_bytes(2, "little"))  # noqa: E731
+    header(0x25, 0x6E60)
+    assert g.state(m)["map_id"] == 0x0107  # the first sight of an id proves nothing
+    header(0x25, 0x6B6C)  # the same group and number on another map
+    state = g.state(m)
+    assert not g.ids_track and state["map_id"] == 0x256B6C and "(map 0x25:0x6b6c)" in state["map"]
+    header(0x25, 0x515C)
+    assert g.state(m)["map_id"] == 0x25515C
+
+
+def test_a_known_dump_keeps_its_group_and_number():
+    g, m = fake_adapter(), started_game()
+    for ptr in (0x6E60, 0x6B6C):
+        m.put(g.ram.MAP_ATTRIBUTES, bytes([0x25, 1, 0]) + ptr.to_bytes(2, "little"))
+        assert g.state(m)["map_id"] == 0x0107 and g.ids_track
+
+
+def test_a_pokedex_that_owns_more_than_it_has_seen_is_not_shown_for_an_unknown_rom():
+    g, m = fake_adapter(), started_game()
+    m.put(g.ram.DEX_OWNED, b"\xff" * 4)
+    m.put(g.ram.DEX_SEEN, b"\x01")
+    assert g.state(m)["dex_owned"] >= 32  # a known dump's flags are its own
+    g.known = False
+    state = g.state(m)
+    assert (state["dex_owned"], state["dex_seen"], state["dex_known"]) == (0, 0, False)
+    assert "Pokédex flags are not known" in g.state_text(state)
+    m.put(g.ram.DEX_OWNED, b"\x01" + bytes(31))
+    assert g.state(m)["dex_known"] and g.state(m)["dex_owned"] == 1
+
+
 def test_find_tables_rejects_other_data():
     assert find_tables(bytes(0x20000)) is None
     assert not Gen2.recognises(bytes(0x20000))
@@ -347,6 +397,14 @@ def test_crystal_clear_is_found_by_scanning(find_rom):
     assert gen2.title.startswith("Gen 2 ROM") and gen2.layout == "crystal" and not gen2.known
     assert gen2.species[0] == "BULBASAUR" and gen2.moves[0] == "POUND" and gen2.base_types(155) == ["FIRE"]
     assert gen2.map_names == {}  # hacks get landmark names, not the dump's constants
+
+
+@pytest.mark.parametrize("name", ["gold", "silver", "crystal", "clear"])
+def test_counts_are_read_from_the_rom(find_rom, name):
+    rom = find_rom(ROM_NAMES[name]).read_bytes()
+    assert table_counts(rom) == {"species": 251, "items": 249, "moves": 251, "types": 28}
+    gen2 = Gen2(rom)  # Crystal Clear's move names use glyphs outside the name set: all 251 are still read
+    assert len(gen2.moves) == 251 and gen2.moves[250] == "BEAT UP" and gen2.items[248] == "HM07"
 
 
 def boot_new_game(gen2: Gen2, emu: Emulator) -> bytes:
@@ -552,3 +610,42 @@ def test_step_returns_the_plain_outcome_when_no_script_runs(monkeypatch):
     monkeypatch.setattr(Gen1, "step", lambda self, emu, direction: "moved")
     g, emu = fake_adapter(), Encounter(after=0, script_from=10**6)
     assert g.step(emu, "left") == "moved" and emu.frames <= 30
+
+
+def test_crystal_clear_plays_from_power_on_with_what_the_rom_gives(find_rom):
+    """Crystal Clear's intro is controller-only: mash A to its character screen, scroll right to the DONE tab and
+    save (A, A), then mash A through the starter and the names. Its RAM is Crystal's except the Pokédex flags and the
+    map group and number, which every map reads as 1:1."""
+    path = find_rom(ROM_NAMES["clear"])
+    gen2 = Gen2(path.read_bytes())
+
+    def screen(emu):
+        tiles = gen2.screen_tiles(emu)
+        return " ".join(gen2.decode(tiles[row * 20 : row * 20 + 20]) for row in range(18))
+
+    def press(emu, button, wait):  # a plain tap: the custom screens never settle, so `Gen2.press` would wait them out
+        emu.run([button], 4)
+        emu.run([], wait)
+
+    with Emulator(core_path("sameboy"), path, options=gen2.CORE_OPTIONS) as emu:
+        emu.run([], 300)
+        for _ in range(400):
+            press(emu, "a", 20)
+            if "Edit" in screen(emu):
+                break
+        assert "Edit" in screen(emu)
+        emu.run([], 60)
+        for button in ["right"] * 4 + ["a", "a"]:
+            press(emu, button, 45)
+        for _ in range(600):
+            press(emu, "a", 30)
+            if (state := gen2.state(emu))["in_game"] and state["screen"]["mode"] == "overworld":
+                break
+        assert state["in_game"] and not state["layout_unverified"] and gen2.layout == "crystal"
+        assert [m["species"] for m in state["party"]] == ["BULBASAUR"] and state["money"] == 3000
+        assert {"item": "DEX TRACKER", "qty": 1} in state["bag"]
+        assert state["dex_known"] is False and state["dex_owned"] == 0  # it reports every species owned
+        first = state["map_id"]
+        outcome = gen2.walk_to(emu, 7, 0)["outcome"]  # the stairs: a map of its own, though group and number stay 1:1
+        assert outcome == "map_changed" and gen2.state(emu)["map_id"] != first and not gen2.ids_track
+        assert gen2.state(emu)["map"].startswith("NEW BARK TOWN (map 0x25:")
