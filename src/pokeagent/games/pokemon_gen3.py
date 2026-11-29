@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from pokeagent.emulator.client import Emulator
+from pokeagent.games import gen3_layout
 from pokeagent.games import gen3_tables as tables
 
 ROMS = {
@@ -214,6 +215,8 @@ LAYOUTS = {
         PLAYER_NAME_SIZE=8,
     ),
 }
+for _layout in LAYOUTS.values():
+    _layout.SCREEN = True  # the family's text printers, script and tasks are known (a found layout has none of them)
 # the save blocks' sizes (their last chunk sets the size of a flash sector's checksummed data), by family
 SAVE_BLOCKS = {"rs": (0x890, 0x3AC0), "e": (0xF2C, 0x3D88), "frlg": (0xF24, 0x3D68)}
 STORAGE_SIZE = 0x83D0
@@ -271,6 +274,12 @@ FUNCTIONS = {
     ),
 }
 
+# gBagPockets lists the pockets in this order (the games' own enumeration), by family
+POCKET_NAMES = {
+    "rs": ("Items", "Poké Balls", "TMs", "Berries", "Key items"),
+    "e": ("Items", "Poké Balls", "TMs", "Berries", "Key items"),
+    "frlg": ("Items", "Key items", "Poké Balls", "TMs", "Berries"),
+}
 STATUS = {0x08: "poisoned", 0x10: "burned", 0x20: "frozen", 0x40: "paralyzed", 0x80: "badly poisoned"}
 FACING = {1: "down", 2: "up", 3: "left", 4: "right"}
 DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
@@ -352,11 +361,13 @@ def flag(flags: bytes, number: int, base: int) -> bool:
     return 0 <= index // 8 < len(flags) and bool(flags[index // 8] >> (index % 8) & 1)
 
 
-def decode_mon(raw: bytes) -> dict | None:
-    """One `struct Pokemon` (80 bytes, or 100 with its battle stats), or None if its checksum fails.
+def decode_mon(raw: bytes, limits: tuple[int, int, int] | None = None) -> dict | None:
+    """One `struct Pokemon` (80 bytes, or 100 with its battle stats), or None if it does not hold a Pokémon.
 
     The 48 data bytes are four 12-byte substructures in an order set by personality % 24, all XORed with
-    personality ^ trainer id; the checksum is the 16-bit sum of the decrypted words.
+    personality ^ trainer id; the checksum is the 16-bit sum of the decrypted words. A hack may store them plain, in
+    the order G, A, E, M with no checksum: that is read only when `limits` (the numbers of species, moves and items
+    the ROM names) are given and the data is plausible under them, which a scrambled Pokémon never is.
     """
     if len(raw) < 80:
         return None
@@ -364,9 +375,20 @@ def decode_mon(raw: bytes) -> dict | None:
     data = bytearray(raw[0x20:0x50])
     for i in range(0, 48, 4):
         struct.pack_into("<I", data, i, struct.unpack_from("<I", data, i)[0] ^ pid ^ oid)
-    if sum(struct.unpack("<24H", bytes(data))) & 0xFFFF != struct.unpack_from("<H", raw, 0x1C)[0]:
-        return None
     order = SUBSTRUCTS[pid % 24]
+    if sum(struct.unpack("<24H", bytes(data))) & 0xFFFF != struct.unpack_from("<H", raw, 0x1C)[0]:
+        data, order = bytearray(raw[0x20:0x50]), "GAEM"
+        species, item = struct.unpack_from("<HH", data, 0)
+        moves = struct.unpack_from("<4H", data, 12)
+        if (
+            not limits
+            or len(raw) < 100
+            or not (0 < species < limits[0] and item < limits[2] and max(moves) < limits[1])
+        ):
+            return None
+        level, _, hp, max_hp = struct.unpack_from("<BBHH", raw, 0x54)
+        if not (0 < level <= 100 and 0 < max_hp >= hp and valid_name(raw[8:18])):
+            return None
     part = {c: bytes(data[order.index(c) * 12 : order.index(c) * 12 + 12]) for c in "GAEM"}
     species, item, exp, bonuses, friendship = struct.unpack_from("<HHIBB", part["G"])
     word = struct.unpack_from("<I", part["M"], 4)[0]
@@ -527,6 +549,22 @@ def checksum(data: bytes) -> int:
     return ((total >> 16) + total) & 0xFFFF
 
 
+def find_pockets(ewram: bytes, items: int) -> list[tuple[int, int]] | None:
+    """The bag's pockets as (address, slots), from `gBagPockets` found in a copy of EWRAM: five records of a pointer
+    into EWRAM and a slot count (and two bytes of padding), whose slot arrays hold only item IDs the ROM names. A hack
+    that enlarges the bag moves the arrays out of the save block, so nothing here assumes where they are."""
+    top = 0x02000000 + len(ewram)
+    for at in range(0, len(ewram) - 40, 4):
+        records = [struct.unpack_from("<IHH", ewram, at + 8 * i) for i in range(5)]
+        if all(
+            0x02000000 <= p < top and p % 4 == 0 and 1 <= n <= 999 and p + 4 * n <= top and not z for p, n, z in records
+        ):
+            slots = (struct.unpack_from(f"<{2 * n}H", ewram, p - 0x02000000) for p, n, _ in records)
+            if all(max(row[::2]) < items for row in slots):
+                return [(p, n) for p, n, _ in records]
+    return None
+
+
 class Gen3:
     """Reads state and drives inputs for one English Ruby, Sapphire, Emerald, FireRed or LeafGreen ROM inside an
     `Emulator`. Names and tables come from the ROM; the RAM layout from the header's game code; the first reads of
@@ -548,26 +586,36 @@ class Gen3:
             raise ValueError(f"unsupported ROM (sha1 {hashlib.sha1(rom).hexdigest()}): not an English Gen 3 game")
         sha1 = hashlib.sha1(rom).hexdigest()
         self.rom, self.found, self.family = rom, found, found["family"]
-        self.title = ROMS.get(sha1) or f"Pokémon Gen 3 ({rom[0xAC:0xB0].decode()}, unlisted dump)"
+        self.known = sha1 in ROMS  # a dump this adapter was checked against; any other ROM may differ in what it names
+        header = rom[0xA0:0xAC].split(b"\0")[0].decode("ascii", "replace")
+        self.title = (
+            ROMS.get(sha1) or f"Pokémon Gen 3 ROM hack or unlisted dump (header {header} {rom[0xAC:0xB0].decode()})"
+        )
         self.layout = LAYOUTS[self.family]
         self.functions = FUNCTIONS.get(sha1)  # None: RAM-only signals
+        # the overworld's `gMain.callback2`: from FUNCTIONS, else the one the game runs while a step of ours moves the
+        # player (learned in `step`), so a full-screen menu is told from the overworld in a hack too
+        self.overworld = self.functions["overworld"] if self.functions else None
         self.STARTERS = KANTO_STARTERS if self.family == "frlg" else HOENN_STARTERS
         self.SIDE_QUESTS = KANTO_QUESTS if self.family == "frlg" else HOENN_QUESTS
         self.bad_layout: list[str] = []
-        self.species = tables.names(rom, found["species"], 11, tables.COUNTS["species"])
-        self.moves = tables.names(rom, found["moves"], 13, tables.COUNTS["moves"])
-        self.types = tables.names(rom, found["types"], 7, tables.COUNTS["types"])
-        self.abilities = tables.names(rom, found["abilities"], 13, tables.COUNTS["abilities"])
-        count = tables.ITEM_COUNTS[self.family]
-        self.items = [tables.decode(rom[found["items"] + 44 * i : found["items"] + 44 * i + 14]) for i in range(count)]
+        self.discovered = False  # the layout was found in the running game, not taken from the family
+        strides, counts = found["strides"], found["counts"]
+        self.species = tables.names(rom, found["species"], strides["species"], counts["species"])
+        self.moves = tables.names(rom, found["moves"], strides["moves"], counts["moves"])
+        self.types = tables.names(rom, found["types"], strides["types"], counts["types"])
+        self.abilities = tables.names(rom, found["abilities"], strides["abilities"], counts["abilities"])
+        width, stride = found["item_width"], strides["items"]
+        self.items = [
+            tables.decode(rom[found["items"] + stride * i : found["items"] + stride * i + width])
+            for i in range(counts["items"])
+        ]
         self.natures = tables.pointed_names(rom, found["natures"], tables.COUNTS["natures"]) if found["natures"] else []
-        if self.family == "frlg":
-            self.sections = tables.pointed_names(rom, found["maps"], 200)
-            self.first_section = 0x58
-        else:
-            self.sections = tables.pointed_names(rom, found["maps"], 213, 8, 4)
-            self.first_section = 0
+        self.sections = tables.pointed_names(rom, found["maps"], counts["maps"], strides["maps"], found["map_at"])
+        self.first_section = 0x58 if self.family == "frlg" else 0
         self._last_text = ""
+        self._pockets: list[tuple[int, int]] | None = None  # the bag, found once in EWRAM
+        self._scanned = False
         self.map_names = load_map_names(self.family)
         self._behaviours: dict[tuple[int, int], list[int]] = {}
 
@@ -583,9 +631,10 @@ class Gen3:
         return self.moves[index] if 0 < index < len(self.moves) else ""
 
     def map_name(self, group: int, number: int, section: int) -> str:
-        """The map's own name (pret's identifier, so every room differs) when it fits the section the header names (a
-        build that does not match pret's map lists would name the wrong rooms); else the section and group.number."""
-        ident = self.map_names.get((group, number))
+        """A known dump's map by its own name (pret's identifier, so every room differs) when it fits the section the
+        header names; any other ROM may have moved or added maps, so its name is the section the ROM gives the map (the
+        town, not the room) and group.number."""
+        ident = self.map_names.get((group, number)) if self.known else None  # another ROM may have other maps there
         area = self.section_name(section)
         head = squash(ident.split("_")[0]) if ident else ""
         if ident and head and (head in squash(area) or squash(area) in head):
@@ -610,19 +659,60 @@ class Gen3:
         return (sb1 if sb1 in EWRAM else None), (sb2 if sb2 in EWRAM else None)
 
     def check_layout(self, emu: Emulator) -> list[str]:
-        """The invariants the running game breaks under this family's RAM layout, remembered once found."""
+        """The invariants the running game breaks under this family's RAM layout, remembered once found; a layout that
+        breaks them is looked for in the game's own memory (`_discover`) while a map is loaded."""
+        if self.discovered:
+            return []
         if not self.bad_layout:
             self.bad_layout = layout_problems(emu.read, self.layout)
+        if self.bad_layout and self._discover(emu):
+            self.bad_layout = []
         return self.bad_layout
 
+    def _discover(self, emu: Emulator) -> bool:
+        """Find where a hack that moved the game's RAM keeps what this adapter reads, from the shapes the game's data
+        has (`gen3_layout`). Only what is found is set; the rest is None and reads as nothing. Needs a loaded map."""
+        ewram = b"".join(emu.read(0x02000000 + o, 0x10000) for o in range(0, 0x40000, 0x10000))
+        iwram = emu.read(0x03000000, 0x8000)
+        header = gen3_layout.find_header(ewram, self.rom)
+        backup = header and gen3_layout.find_backup_layout(iwram, *header[1:])
+        blocks = header and gen3_layout.find_blocks(iwram, ewram, *header[1:])
+        if not (backup and blocks):
+            return False
+        base = self.layout
+        sb1, sb2 = (struct.unpack_from("<I", iwram, slot - 0x03000000)[0] for slot in blocks)
+        x, y = struct.unpack_from("<hh", ewram, sb1 - 0x02000000)
+        objects = gen3_layout.find_objects(ewram, x, y)
+        avatar = objects and objects + base.AVATAR - base.OBJECTS
+        if avatar and ewram[avatar - 0x02000000 + 5] != 0:  # the player is the first object event
+            avatar = None
+        key = gen3_layout.find_key(ewram, sb1, sb2, base.MONEY)
+        found = dict(
+            SB1=blocks[0], SB2=blocks[1], SB_POINTERS=True, MAP_HEADER=header[0], MAP_LAYOUT=backup, KEY=key,
+            MONEY=base.MONEY if key is not None else None,  # money is XORed with the key: no key, no amount
+            MAIN=gen3_layout.find_main(iwram, self.rom), OBJECTS=objects, AVATAR=avatar, SCREEN=False,
+        )  # fmt: skip
+        nothing = {name: None for name in vars(base) if name not in (*found, "IN_BATTLE", "PLAYER_NAME_SIZE")}
+        self.layout = SimpleNamespace(**(vars(base) | nothing | found))
+        self.discovered = True
+        return True
+
+    def _ram(self, emu: Emulator, where: int | None, offset: int, size: int) -> bytes:
+        """`size` bytes at `where` + `offset`, or zeros for a variable that was not found."""
+        return bytes(size) if where is None else emu.read(where + offset, size)
+
+    def _callback(self, emu: Emulator) -> int:
+        """`gMain.callback2`: the function the game is running (its overworld, a menu, a battle)."""
+        return struct.unpack("<I", self._ram(emu, self.layout.MAIN, 4, 4))[0]
+
     def _tasks(self, emu: Emulator) -> list[int]:
-        raw = emu.read(self.layout.TASKS, 16 * 0x28)
+        raw = self._ram(emu, self.layout.TASKS, 0, 16 * 0x28)
         return [struct.unpack_from("<I", raw, i * 0x28)[0] for i in range(16) if raw[i * 0x28 + 4]]
 
     def _script(self, emu: Emulator) -> tuple[int, int]:
         """The script engine's mode (0 stopped, 1 bytecode, 2 native) and the native function it waits on (stale, and
         so 0 here, unless the mode is 2)."""
-        raw = emu.read(self.layout.SCRIPT, 8)
+        raw = self._ram(emu, self.layout.SCRIPT, 0, 8)
         return raw[1], struct.unpack_from("<I", raw, 4)[0] if raw[1] == 2 else 0
 
     def _printers(self, emu: Emulator) -> list[tuple[int, int, int]]:
@@ -681,9 +771,14 @@ class Gen3:
     def _screen(self, emu: Emulator, in_battle: bool, in_game: bool) -> dict:
         """What the screen shows: mode overworld|dialog|menu|battle, plus prompt flags and the message text."""
         L, fns = self.layout, self.functions
+        if not L.SCREEN:  # text, prompts and menus are not read: only the battle and the overworld callback are known
+            callback = self._callback(emu)
+            menu = bool(self.overworld and callback and callback != self.overworld)
+            blank = dict(cursor=False, cursor_at=None, yes_no=False, waiting=False, printing=False, busy=False, text=[])
+            return {"mode": "battle" if in_battle else "menu" if menu else "overworld"} | blank
         printers = self._printers(emu)
         script_mode, native = self._script(emu)
-        callback = self._u32s(emu, L.MAIN + 4, 1)[0]
+        callback = self._callback(emu)
         tasks = self._tasks(emu) if fns else []
         yes_no = bool(fns) and any(t in fns["yes_no"] for t in tasks)
         menu_task = bool(fns) and any(t in fns["menu"] for t in tasks)
@@ -700,7 +795,7 @@ class Gen3:
             kind = "menu"
         elif printing or waiting:
             kind = "dialog"
-        elif fns and callback and callback != fns["overworld"]:
+        elif self.overworld and callback and callback != self.overworld:
             kind = "menu"  # a full-screen menu (bag, party, naming, the clock, title, ...)
         elif script_mode:  # a running script has the controls (a cutscene)
             kind = "dialog"
@@ -744,13 +839,16 @@ class Gen3:
     # ---- state ----
 
     def _mon(self, raw: bytes) -> dict | None:
-        mon = decode_mon(raw)
+        mon = decode_mon(raw, (len(self.species), len(self.moves), len(self.items)))
         if mon is None or not mon["species"]:
             return None
-        info = self.found["stats"] + 28 * mon["species"] if mon["species"] < len(self.species) else None
-        base = self.rom[info : info + 28] if info is not None else bytes(28)
+        stride, fields = self.found["strides"]["stats"], self.found["ability_at"]
+        info = self.found["stats"] + stride * mon["species"] if mon["species"] < len(self.species) else None
+        base = self.rom[info : info + stride] if info is not None else bytes(stride)
         kinds = list(dict.fromkeys(self.types[t] for t in base[6:8] if t < len(self.types)))
-        abilities = [a for a in base[22:24] if a] or [0]
+        offset, width = fields or (0, 1)
+        raw = (int.from_bytes(base[offset + i * width : offset + (i + 1) * width], "little") for i in range(2))
+        abilities = [a for a in raw if a] or [0]
         slot = min(mon["ability_slot"], len(abilities) - 1)
         ups = [mon["pp_bonuses"] >> (2 * i) & 3 for i in range(4)]
         nature = mon["personality"] % 25
@@ -772,15 +870,40 @@ class Gen3:
             "nature": self.natures[nature] if nature < len(self.natures) else f"nature {nature}",
             "nature_up": NATURE_STATS[nature // 5] if nature // 5 != nature % 5 else "",
             "nature_down": NATURE_STATS[nature % 5] if nature // 5 != nature % 5 else "",
-            "ability": self.abilities[abilities[slot]] if abilities[slot] < len(self.abilities) else "",
+            "ability": self.abilities[abilities[slot]] if fields and abilities[slot] < len(self.abilities) else "",
             "item": self.item_name(mon["item"]) if mon["item"] else "",
             "friendship": mon["friendship"],
         }
 
+    def _bag(self, emu: Emulator, sb1: int, key: int) -> list[dict] | None:
+        """Every item in the bag, or None when what the pockets hold is not an item list. The pockets are the table the
+        game keeps (`gBagPockets`, found once in EWRAM; Emerald, FireRed and LeafGreen set it up at a new game);
+        without it, the family's save block offsets."""
+        if not self._scanned:
+            self._scanned = True
+            ewram = b"".join(emu.read(0x02000000 + o, 0x10000) for o in range(0, 0x40000, 0x10000))
+            self._pockets = find_pockets(ewram, len(self.items))
+        if self._pockets:
+            pockets = [
+                (where, size, name)
+                for (where, size), name in zip(self._pockets, POCKET_NAMES[self.family], strict=True)
+            ]
+        else:
+            pockets = [(sb1 + offset, size, name) for offset, size, name in self.layout.POCKETS]
+        bag = []
+        for where, size, pocket in pockets:
+            slots = emu.read(where, 4 * size)
+            for item, qty in (struct.unpack_from("<HH", slots, 4 * i) for i in range(size)):
+                if item:
+                    bag.append({"item": self.item_name(item), "qty": decode_quantity(qty, key), "pocket": pocket})
+                    if item >= len(self.items) or not 0 < bag[-1]["qty"] <= 999:
+                        return None
+        return bag
+
     def state(self, emu: Emulator) -> dict:
-        L = self.layout
         problems = self.check_layout(emu)
-        in_battle = bool(emu.read(L.MAIN + L.IN_BATTLE, 1)[0] >> 1 & 1)
+        L = self.layout
+        in_battle = self._in_battle(emu)
         sb1, sb2 = self._blocks(emu)
         name = emu.read(sb2, L.PLAYER_NAME_SIZE) if sb2 else b""
         in_game = bool(sb1 and sb2 and valid_name(name) and not problems)
@@ -808,6 +931,8 @@ class Gen3:
             "in_game": in_game,
             "layout_problems": problems,
             "layout_unverified": False,
+            "unverified": [],
+            "screen_read": L.SCREEN,
         }
         if not in_game:
             screen = self._screen(emu, in_battle, False)
@@ -817,23 +942,36 @@ class Gen3:
         x, y, group, number = struct.unpack("<hhbb", emu.read(sb1, 4) + emu.read(sb1 + 4, 2))
         layout = struct.unpack("<ii", emu.read(L.MAP_LAYOUT, 8))
         screen = self._screen(emu, in_battle, True)
-        flags = emu.read(sb1 + L.FLAGS, 0x120)
+        flags = emu.read(sb1 + L.FLAGS, 0x120) if L.FLAGS is not None else bytes(0x120)
         key = struct.unpack("<I", emu.read(sb2 + L.KEY, 4))[0] if L.KEY else 0
-        count = min(emu.read(L.PARTY_COUNT, 1)[0], 6)
-        raw = emu.read(L.PARTY, 100 * count) if count else b""
+        if L.PARTY is None:
+            self._find_party(emu, emu.read(sb2, 8), emu.read(sb2 + 0xA, 4))
+        count = min(self._ram(emu, L.PARTY_COUNT, 0, 1)[0], 6)
+        raw = self._ram(emu, L.PARTY, 0, 100 * count) if count else b""
         party = [m for i in range(count) if (m := self._mon(raw[i * 100 : i * 100 + 100]))]
-        bag = []
-        for offset, size, pocket in L.POCKETS:
-            slots = emu.read(sb1 + offset, 4 * size)
-            for item, qty in (struct.unpack_from("<HH", slots, 4 * i) for i in range(size)):
-                if item:
-                    bag.append({"item": self.item_name(item), "qty": decode_quantity(qty, key), "pocket": pocket})
-        badge_bits = sum(flag(flags, L.BADGES + i, 0) << i for i in range(8))
+        bag = self._bag(emu, sb1, key)
+        badge_bits = sum(flag(flags, L.BADGES + i, 0) << i for i in range(8)) if L.FLAGS is not None else 0
         dex = emu.read(sb2 + 0x18, 0x78)
         owned = int.from_bytes(dex[0x10:0x41], "little") & (1 << 386) - 1
         seen = int.from_bytes(dex[0x44:0x75], "little") & (1 << 386) - 1
-        player = emu.read(L.AVATAR + 5, 1)[0]
-        facing = FACING.get(emu.read(L.OBJECTS + player * 0x24 + 0x18, 1)[0] & 15, "?")
+        money = decode_money(
+            struct.unpack("<I", self._ram(emu, sb1 if L.MONEY is not None else None, L.MONEY or 0, 4))[0], key
+        )
+        # Another ROM than a known dump may keep these elsewhere: each value is shown once its own data bears it out
+        bad = (
+            {}
+            if self.known
+            else {
+                "party": L.PARTY is None or len(party) != count,
+                "bag": bag is None,
+                "money": L.MONEY is None or not 0 <= money <= 999_999,
+                "Pokédex": True,  # a hack may keep other species there (nothing here checks it)
+                "badges": L.FLAGS is None or not (party and flag(flags, L.POKEMON_GET, 0)),  # right once it says so
+            }
+        )
+        hidden = [name for name, wrong in bad.items() if wrong]
+        player = self._ram(emu, L.AVATAR, 5, 1)[0]
+        facing = FACING.get(self._ram(emu, L.OBJECTS, player * 0x24 + 0x18, 1)[0] & 15, "?")
         state |= {
             "map_id": group << 8 | number,
             "map": self.map_name(group, number, header[0x14]),
@@ -842,14 +980,15 @@ class Gen3:
             "facing": facing,
             "map_size": [layout[0] - 15, layout[1] - 14],
             "rival_name": tables.decode(emu.read(sb1 + L.RIVAL, 8)) if L.RIVAL else "",
-            "party": party,
-            "bag": bag,
-            "money": decode_money(struct.unpack("<I", emu.read(sb1 + L.MONEY, 4))[0], key),
-            "badges": badge_bits.bit_count(),
-            "badge_bits": badge_bits,
-            "dex_owned": owned.bit_count() if party else 0,
-            "dex_seen": seen.bit_count(),
-            "hall_of_fame": flag(flags, L.GAME_CLEAR, 0),
+            "party": [] if "party" in hidden else party,
+            "bag": [] if bag is None else bag,
+            "money": 0 if "money" in hidden else money,
+            "badges": 0 if "badges" in hidden else badge_bits.bit_count(),
+            "badge_bits": 0 if "badges" in hidden else badge_bits,
+            "dex_owned": 0 if "Pokédex" in hidden else owned.bit_count() if party else 0,
+            "dex_seen": 0 if "Pokédex" in hidden else seen.bit_count(),
+            "hall_of_fame": "badges" not in hidden and L.FLAGS is not None and flag(flags, L.GAME_CLEAR, 0),
+            "unverified": hidden,
             "screen": {k: v for k, v in screen.items() if k not in ("text", "printing", "busy")},
             "screen_text": screen["text"],
         }
@@ -857,8 +996,27 @@ class Gen3:
             state["battle"] = self._battle(emu)
         return state
 
+    def _find_party(self, emu: Emulator, name: bytes, trainer_id: bytes) -> None:
+        """Look for the player's party in EWRAM (`gen3_layout.find_party`) once a Pokémon of theirs exists."""
+        ewram = b"".join(emu.read(0x02000000 + o, 0x10000) for o in range(0, 0x40000, 0x10000))
+        limits = len(self.species), len(self.moves), len(self.items)
+        found = gen3_layout.find_party(
+            ewram, lambda raw: decode_mon(raw, limits), name[: name.find(0xFF) + 1], trainer_id
+        )
+        if found and self.discovered:
+            self.layout.PARTY, self.layout.PARTY_COUNT = found
+
     def _battle(self, emu: Emulator) -> dict:
         L = self.layout
+        if L.BATTLE_FLAGS is None:  # the battle is known, what is in it is not
+            return {
+                "kind": "unknown",
+                "enemy": "unknown",
+                "enemy_level": 0,
+                "enemy_hp": 0,
+                "enemy_pos": 0,
+                "enemy_max_hp": 0,
+            }
         flags = struct.unpack("<I", emu.read(L.BATTLE_FLAGS, 4))[0]
         enemy = emu.read(L.BATTLE_MONS + 0x58, 0x58)  # battler 1: the opponent's active Pokémon
         species, hp, level, max_hp = struct.unpack_from("<H", enemy, 0)[0], *struct.unpack_from("<HBxH", enemy, 0x28)
@@ -938,13 +1096,13 @@ class Gen3:
             else set()
         )
         sprites = set()
-        objects = emu.read(L.OBJECTS, 16 * 0x24)
+        objects = self._ram(emu, L.OBJECTS, 0, 16 * 0x24)
         for i in range(16):
             o = objects[i * 0x24 : i * 0x24 + 0x24]
             if o[0] & 1 and not o[2] & 1 and not o[1] >> 5 & 1:  # active, not the player, not invisible
                 ox, oy = struct.unpack_from("<hh", o, 0x10)
                 sprites.add((ox - 7, oy - 7))
-        surfing = bool(emu.read(L.AVATAR, 1)[0] & 8)
+        surfing = bool(self._ram(emu, L.AVATAR, 0, 1)[0] & 8)
         grid = Grid(width - 15, height - 14, cells, behaviours, surfing, sprites)
         # Doors, stairs, ladders and arrow tiles are the exits that fire; the map's other warp events (a second tile
         # next to a door, the unopened door of the intro's truck) are only the game's bookkeeping
@@ -997,12 +1155,15 @@ class Gen3:
         flags = [f for f in ("yes_no", "waiting") if screen[f]]
         if state["layout_problems"]:
             return (
-                "This game's memory layout does not match any this adapter knows (a ROM hack that moved RAM: "
+                "This game's memory layout does not match any this adapter knows, and none could be found in its "
+                "running memory (a ROM hack that moved RAM; finding it needs a loaded map: "
                 + ", ".join(state["layout_problems"])
                 + " are not where they should be), so no state can be read. Only press, advance_text and the "
                 "screenshot are meaningful."
             )
         text = "\n".join("  " + line for line in state["screen_text"]) or "  (no text)"
+        if not state.get("screen_read", True):
+            text = "  (dialog text is not read for this ROM: use the screenshot)"
         if not state["in_game"]:
             return (
                 f"No game is in progress yet (power-on, title screen, intro or naming), so map, party and other RAM"
@@ -1011,15 +1172,30 @@ class Gen3:
                 + f".\nScreen text:\n{text}"
             )
         width, height = state["map_size"]
+        hidden = state["unverified"]
+        facts = [
+            fact
+            for name, fact in (
+                ("money", f"Money {state['money']}"),
+                ("badges", f"badges {state['badges']}/8"),
+                ("Pokédex", f"Pokédex owned {state['dex_owned']} seen {state['dex_seen']}"),
+            )
+            if name not in hidden
+        ]
         lines = [
             f"Map: {state['map']} (id {state['map_id']:#06x}, {width}x{height} steps); you are at "
             f"({state['x']},{state['y']}) facing {state['facing']}. Screen: {screen['mode']}"
             + (f" ({', '.join(flags)})" if flags else ""),
             f"Player {state['player_name']}"
             + (f", rival {state['rival_name']}" if state["rival_name"] else "")
-            + f". Money {state['money']}, badges {state['badges']}/8, Pokédex owned {state['dex_owned']} seen "
-            f"{state['dex_seen']}.",
+            + ("." if not facts else f". {', '.join(facts)}."),
         ]
+        if state["unverified"]:
+            lines.append(
+                "Not shown (this ROM's data for them is not verified, so a number would be a guess): "
+                + ", ".join(state["unverified"])
+                + ". The RAM tools can read them."
+            )
         party = [
             f"{p['name']} ({p['species']}, {'/'.join(p['types'])}) L{p['level']} HP {p['hp']}/{p['max_hp']} "
             f"{p['status']} {p['nature']}, {p['ability']}"
@@ -1027,7 +1203,8 @@ class Gen3:
             + f" [{', '.join(Gen3._move_text(*move) for move in zip(p['moves'], p['pp'], strict=True))}]"
             for p in state["party"]
         ]
-        lines.append("Party: " + ("; ".join(party) if party else "none"))
+        if "party" not in hidden:
+            lines.append("Party: " + ("; ".join(party) if party else "none"))
         if detail:
             lines += [
                 f"  {p['name']}: {stat_line(STAT_NAMES, p['stats'])} ({p['nature']}: {nature_effect(p)}); "
@@ -1035,13 +1212,16 @@ class Gen3:
                 for p in state["party"]
             ]
         bag = ", ".join(f"{b['item']} x{b['qty']}" for b in state["bag"]) or "empty"
-        lines.append("Bag: " + bag)
+        if "bag" not in hidden:
+            lines.append("Bag: " + bag)
         if battle := state["battle"]:
             lines.append(
-                f"Battle ({battle['kind']}): {battle['enemy']} L{battle['enemy_level']} "
+                "In a battle (what is in it is not read for this ROM: use the screenshot)."
+                if battle["kind"] == "unknown"
+                else f"Battle ({battle['kind']}): {battle['enemy']} L{battle['enemy_level']} "
                 f"HP {battle['enemy_hp']}/{battle['enemy_max_hp']}"
             )
-        if state["screen_text"]:
+        if state["screen_text"] or not state.get("screen_read", True):
             lines.append("Screen text:\n" + text)
         return "\n".join(lines)
 
@@ -1087,7 +1267,7 @@ class Gen3:
             emu.run([], 4)
 
     def _in_battle(self, emu: Emulator) -> bool:
-        return bool(emu.read(self.layout.MAIN + self.layout.IN_BATTLE, 1)[0] >> 1 & 1)
+        return bool(self._ram(emu, self.layout.MAIN, self.layout.IN_BATTLE, 1)[0] >> 1 & 1)
 
     def _position(self, emu: Emulator) -> tuple[int, int, int]:
         """(map id, x, y) of the player; the map id is -1 while the save block is not there yet."""
@@ -1098,7 +1278,7 @@ class Gen3:
         return group << 8 | number, x, y
 
     def _moving(self, emu: Emulator) -> bool:
-        avatar = emu.read(self.layout.AVATAR, 4)
+        avatar = self._ram(emu, self.layout.AVATAR, 0, 4)
         return bool(avatar[2] or avatar[3])  # running state, tile transition state
 
     def _settle(self, emu: Emulator, limit: int = 60) -> None:
@@ -1109,10 +1289,9 @@ class Gen3:
 
     def _settle_map(self, emu: Emulator, limit: int = 240) -> None:
         """After a warp the new map loads behind a fade: wait for the overworld to run again with input accepted."""
-        fns = self.functions
         for _ in range(0, limit, 4):
-            callback = self._u32s(emu, self.layout.MAIN + 4, 1)[0]
-            ready = callback == fns["overworld"] if fns else True
+            callback = self._callback(emu)
+            ready = callback == self.overworld if self.overworld else True
             if ready and not self._moving(emu) and self._script(emu)[0] == 0:
                 break
             emu.run([], 4)
@@ -1141,9 +1320,11 @@ class Gen3:
         if now[0] != start[0]:
             self._settle_map(emu)
             now = self._position(emu)
-        in_battle = bool(emu.read(self.layout.MAIN + self.layout.IN_BATTLE, 1)[0] >> 1 & 1)
+        in_battle = self._in_battle(emu)
         if in_battle:
             return "battle"
+        if not self.overworld and now != start and now[0] == start[0] and self._script(emu)[0] == 0:
+            self.overworld = self._callback(emu)  # it ran the step that moved us
         if self._screen(emu, False, True)["mode"] != "overworld":
             return "dialog"
         if now[0] != start[0]:
@@ -1189,9 +1370,11 @@ class Gen3:
         B, not A: both continue a message, but A talks to the person in front of you again once the box has closed.
         Text counts as closed once none has been on screen for `quiet_frames`.
         """
+        if not self.layout.SCREEN:
+            raise ValueError("this ROM's dialog text is not read, so use press with b and the screenshot instead")
         presses = quiet = idle = 0
         for _ in range(max_presses * 40):
-            in_battle = bool(emu.read(self.layout.MAIN + self.layout.IN_BATTLE, 1)[0] >> 1 & 1)
+            in_battle = self._in_battle(emu)
             screen = self._screen(emu, in_battle, True)
             if screen["cursor"]:
                 return {"outcome": "menu", "presses": presses}
@@ -1226,6 +1409,8 @@ class Gen3:
         """Save in game as a player does: close text and back out of menus with B, then START, SAVE, YES, and YES again
         when an older save is replaced. False in a battle or at a yes/no prompt (never answered here), or when the
         menus did not follow."""
+        if self.layout.FLAGS is None or self.layout.START_CURSOR is None:
+            return False  # the Start menu's entries and cursor are not known
         for _ in range(12):
             state = self.state(emu)
             if not state["in_game"] or state["battle"] or state["screen"]["yes_no"]:

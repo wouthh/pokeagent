@@ -51,6 +51,11 @@ def encode(text: str) -> bytes:
     return bytes(ENCODE[c] for c in text) + bytes([END])
 
 
+# lower-case letters to capitals, to find a name whatever case the ROM writes it in (hacks write "Master Ball")
+FOLD = bytes(b - 0x1A if 0xD5 <= b <= 0xEE else b for b in range(256))
+MAX_NAMES = 4096
+
+
 def find_all(rom: bytes, needle: bytes):
     start = rom.find(needle)
     while start >= 0:
@@ -58,76 +63,204 @@ def find_all(rom: bytes, needle: bytes):
         start = rom.find(needle, start + 1)
 
 
-def find_table(rom: bytes, first: str, second: str, stride: int, index: int = 1) -> int | None:
-    """File offset of entry 0 of a table of `stride`-byte text entries whose entry `index` is `first` and the next
-    one `second`, or None."""
-    for at in find_all(rom, encode(first)):
-        base = at - stride * index
-        if base >= 0 and rom[base + stride * (index + 1) :].startswith(encode(second)[:-1]):
-            return base
-    return None
+def is_name(record: bytes, padded: bool = True) -> bool:
+    """Text, the 0xFF terminator and (`padded`) nothing but padding after it: how a name table's record is written."""
+    end = record.find(END)
+    return end >= 1 and max(record[:end]) < 0xF7 and not (padded and record[end + 1 :].strip(b"\x00\xff"))
+
+
+def run_length(rom: bytes, base: int, stride: int, width: int | None = None, padded: bool = True) -> int:
+    """How many records of `stride` bytes from `base` hold a name (in their first `width` bytes): where the table ends."""
+    width = width or stride
+    count = 0
+    while count < MAX_NAMES and base + stride * count + width <= len(rom):
+        if not is_name(rom[base + stride * count : base + stride * count + width], padded):
+            break
+        count += 1
+    return count
+
+
+def referenced(rom: bytes, offset: int) -> int:
+    """How many words of the ROM hold the address of `offset` (the pointers game code loads a table through)."""
+    pointer = (ROM_BASE + offset).to_bytes(4, "little")
+    return sum(at % 4 == 0 for at in find_all(rom, pointer))
+
+
+def find_names(rom: bytes, first: str, second: str, index: int, minimum: int, strides=range(7, 41)):
+    """(base, stride, count) of the table of names whose entry `index` is `first` and the next `second` (any letter
+    case, any entry size): the candidate whose names run longest, then the wider entry (a hack keeps the vanilla table
+    and may keep a shortened copy of the new one). `minimum` rejects a table shorter than the game's own."""
+    folded, best = rom.translate(FOLD), None
+    for at in find_all(folded, encode(first)):
+        for stride in strides:
+            base = at - stride * index
+            if base >= 0 and folded.startswith(encode(second)[:-1], base + stride * (index + 1)):
+                count = run_length(rom, base, stride)
+                if count >= minimum and (best is None or (count, stride) > best[:2]):
+                    best = (count, stride, base)
+    return best and (best[2], best[1], best[0])
+
+
+def find_items(rom: bytes, minimum: int):
+    """(base, stride, name width, count) of the item table: records whose name field is followed by the item's own ID
+    (MASTER BALL, ULTRA BALL and GREAT BALL are 1, 2 and 3), the sizes being whatever the ROM has."""
+    folded, best = rom.translate(FOLD), None
+    for at in find_all(folded, encode("MASTER BALL")):
+        for stride in range(30, 65):
+            if not folded.startswith(encode("ULTRA BALL")[:-1], at + stride):
+                continue
+            for width in range(12, stride - 1):
+                ids = [
+                    int.from_bytes(rom[at + stride * i + width : at + stride * i + width + 2], "little")
+                    for i in range(3)
+                ]
+                if ids == [1, 2, 3]:
+                    count = run_length(rom, at - stride, stride, width, padded=False)
+                    if count >= minimum and (best is None or count > best[3]):
+                        best = (at - stride, stride, width, count)
+                    break
+    return best
 
 
 def find_pointer_table(rom: bytes, first: str, second: str, index: int = 0, stride: int = 4, at: int = 0) -> int | None:
     """File offset of entry 0 of a table whose entry `index` holds a pointer to the text `first` and the next entry a
-    pointer to `second` (`stride` 4: plain pointers; 8: a pointer at offset `at` of each record)."""
-    for text in find_all(rom, encode(first)):
-        pointer = (ROM_BASE + text).to_bytes(4, "little")
-        for slot in find_all(rom, pointer):
+    pointer to `second` (`stride` 4: plain pointers; 8: a pointer at offset `at` of each record), in any letter case."""
+    folded = rom.translate(FOLD)
+    for text in find_all(folded, encode(first)):
+        for slot in find_all(rom, (ROM_BASE + text).to_bytes(4, "little")):
             base = slot - at - stride * index
             nxt = base + at + stride * (index + 1)
-            if base >= 0 and int.from_bytes(rom[nxt : nxt + 4], "little") - ROM_BASE >= 0:
+            if base >= 0 and nxt + 4 <= len(rom):
                 target = int.from_bytes(rom[nxt : nxt + 4], "little") - ROM_BASE
-                if rom[target : target + len(second)] == encode(second)[: len(second)]:
+                if target >= 0 and folded[target : target + len(second)] == encode(second)[: len(second)]:
                     return base
     return None
 
 
-# distance from the species name table to the base stats table, by family
-STATS_DISTANCE = {"rs": 0x7AAC, "e": 0x7E04, "frlg": 0xE8A4}
+def pointer_count(rom: bytes, base: int, stride: int = 4, at: int = 0) -> int:
+    """How many records from `base` hold a pointer into the ROM: the end of a table of pointers."""
+    count = 0
+    while count < MAX_NAMES and base + at + stride * count + 4 <= len(rom):
+        pointer = int.from_bytes(rom[base + at + stride * count : base + at + stride * count + 4], "little")
+        if not ROM_BASE <= pointer < ROM_BASE + len(rom):
+            break
+        count += 1
+    return count
+
+
 COUNTS = {"species": 412, "moves": 355, "types": 18, "abilities": 78, "natures": 25}
 ITEM_COUNTS = {"rs": 349, "e": 377, "frlg": 375}
+BASE_STATS_SIZE = 28
 
 
-def stats_shape_ok(rom: bytes, base: int) -> bool:
-    """Whether `base` looks like the base stats table: 28-byte entries whose pair of types agrees within an evolution
-    line (species 1-3, 4-5 and 7-9) and differs between the lines."""
-    if base < 0 or base + 28 * 10 > len(rom):
+def stats_shape_ok(rom: bytes, base: int, stride: int = BASE_STATS_SIZE, kinds: int = 18) -> bool:
+    """Whether `base` looks like the base stats table: entries whose pair of types (bytes 6 and 7) agrees within an
+    evolution line (species 1-3, 4-5 and 7-9) and differs between the lines."""
+    if base < 0 or base + stride * 10 > len(rom):
         return False
-    pairs = [tuple(rom[base + 28 * i + 6 : base + 28 * i + 8]) for i in range(1, 10)]
+    pairs = [tuple(rom[base + stride * i + 6 : base + stride * i + 8]) for i in range(1, 10)]
     lines = [pairs[0:3], pairs[3:5], pairs[6:9]]
-    same = all(len(set(line)) == 1 and all(t < 18 for t in line[0]) for line in lines)
+    same = all(len(set(line)) == 1 and all(t < kinds for t in line[0]) for line in lines)
     return same and len({line[0] for line in lines}) == 3
 
 
+def find_stats(rom: bytes, types: list[str]):
+    """(base, stride) of the base stats table, which has no text: entries of any size whose type bytes agree within
+    the evolution lines (`stats_shape_ok`) and open with the type pair of species 1, GRASS and POISON as the type
+    names number them. The copy that code points at most wins (a hack keeps the vanilla table beside its own)."""
+    kinds = [t.upper() for t in types]
+    if not {"GRASS", "POISON"} <= set(kinds):
+        return None
+    pair = bytes([kinds.index("GRASS"), kinds.index("POISON")])
+    best = None
+    for at in find_all(rom, pair):
+        for stride in range(24, 65):
+            base = at - 6 - stride
+            if (
+                base >= 0
+                and rom[at + stride : at + stride + 2] == pair
+                and stats_shape_ok(rom, base, stride, len(kinds))
+            ):
+                score = referenced(rom, base)
+                if best is None or score > best[0]:
+                    best = (score, base, stride)
+    return best and best[1:]
+
+
+def ability_fields(rom: bytes, stats: int, stride: int, abilities: list[str]):
+    """(offset, width) of the two ability IDs in a base stats entry, or None. The offset is where species 1, 4 and 7
+    hold the IDs of OVERGROW, BLAZE and TORRENT (found by name in the ability table); the width, 1 or 2 bytes, is
+    where a species with two abilities (RATTATA, GROWLITHE and PSYDUCK) has its second one."""
+    names = [a.upper() for a in abilities]
+    wanted = {1: "OVERGROW", 4: "BLAZE", 7: "TORRENT"}
+    seconds = {19: "GUTS", 58: "FLASH FIRE", 54: "CLOUD NINE"}
+    if not set(wanted.values()) <= set(names):
+        return None
+
+    def at(species: int, offset: int) -> int:
+        return rom[stats + stride * species + offset]
+
+    for offset in range(8, stride - 2):
+        if all(at(i, offset) == names.index(n) for i, n in wanted.items()):
+            for width in (1, 2):
+                if any(n in names and at(i, offset + width) == names.index(n) for i, n in seconds.items()):
+                    return offset, width
+    return None
+
+
 def find_tables(rom: bytes) -> dict | None:
-    """Offsets of the name tables of a Gen 3 ROM (family, then the table starts), or None if it is none."""
+    """The name tables of a Gen 3 ROM (family, then each table's start, entry size and length), or None if it is none.
+    Nothing here is a ROM offset or a count: the ROM says where its tables are, how big and how long."""
     family = GAME_CODES.get(rom[0xAC:0xB0])
     if family is None or len(rom) < 0x1000000:
         return None
-    species = find_table(rom, "BULBASAUR", "IVYSAUR", 11)
-    moves = find_table(rom, "POUND", "KARATE CHOP", 13)
-    items = find_table(rom, "MASTER BALL", "ULTRA BALL", 44)
-    types = find_table(rom, "NORMAL", "FIGHT", 7, index=0)
-    abilities = find_table(rom, "STENCH", "DRIZZLE", 13)
+    species = find_names(rom, "BULBASAUR", "IVYSAUR", 1, COUNTS["species"], strides=range(10, 24))
+    moves = find_names(rom, "POUND", "KARATE CHOP", 1, COUNTS["moves"])
+    types = find_names(rom, "NORMAL", "FIGHT", 0, COUNTS["types"], strides=range(6, 16))
+    abilities = find_names(rom, "STENCH", "DRIZZLE", 1, COUNTS["abilities"])
+    items = find_items(rom, ITEM_COUNTS[family])
     natures = find_pointer_table(rom, "HARDY", "LONELY")
     if family == "frlg":
-        maps = find_pointer_table(rom, "PALLET TOWN", "VIRIDIAN CITY")
+        maps, step, at = find_pointer_table(rom, "PALLET TOWN", "VIRIDIAN CITY"), 4, 0
     else:  # 8-byte records {x, y, width, height, name*}; section 16 is ROUTE 101
-        maps = find_pointer_table(rom, "ROUTE 101", "ROUTE 102", index=16, at=4, stride=8)
-    stats = species + STATS_DISTANCE[family] if species is not None else None
-    if None in (species, moves, items, types, abilities, maps) or not stats_shape_ok(rom, stats):
+        maps, step, at = find_pointer_table(rom, "ROUTE 101", "ROUTE 102", index=16, at=4, stride=8), 8, 4
+    if None in (species, moves, items, types, abilities, maps):
         return None
+    stats = find_stats(rom, names(rom, types[0], types[1], types[2]))
+    if stats is None:
+        return None
+    sections = pointer_count(rom, maps, step, at)
+    named = names(rom, abilities[0], abilities[1], abilities[2])
     return {
         "family": family,
-        "species": species,
-        "moves": moves,
-        "items": items,
-        "types": types,
-        "abilities": abilities,
+        "species": species[0],
+        "moves": moves[0],
+        "items": items[0],
+        "types": types[0],
+        "abilities": abilities[0],
         "natures": natures,
         "maps": maps,
-        "stats": stats,
+        "stats": stats[0],
+        "strides": {
+            "species": species[1],
+            "moves": moves[1],
+            "items": items[1],
+            "types": types[1],
+            "abilities": abilities[1],
+            "stats": stats[1],
+            "maps": step,
+        },
+        "counts": {
+            "species": species[2],
+            "moves": moves[2],
+            "items": items[3],
+            "types": types[2],
+            "abilities": abilities[2],
+            "maps": sections,
+        },
+        "item_width": items[2],
+        "ability_at": ability_fields(rom, stats[0], stats[1], named),
+        "map_at": at,
     }
 
 
