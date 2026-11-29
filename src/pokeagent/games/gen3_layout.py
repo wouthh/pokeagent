@@ -100,7 +100,8 @@ def find_key(ewram: bytes, sb1: int, sb2: int, money: int, limit: int = 0x1000) 
 
 
 def find_party(ewram: bytes, decode, name: bytes, trainer_id: bytes) -> tuple[int, int] | None:
-    """(`gPlayerParty`, `gPlayerPartyCount`): 100-byte Pokémon that `decode` reads (truthy), the first caught by this player (its
+    """(`gPlayerParty`, `gPlayerPartyCount`): 100-byte Pokémon that `decode` reads (truthy), the first of them the
+    player's (its
     trainer ID and the name of its trainer are the player's), as many as the count byte up to 4 bytes before the array
     says, and no Pokémon in the slot after them. The enemy party has the same shape but another trainer."""
 
