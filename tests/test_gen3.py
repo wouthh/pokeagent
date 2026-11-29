@@ -606,3 +606,16 @@ def test_the_bag_follows_the_pocket_table_and_is_unavailable_without_a_layout():
     assert adapter._bag(emu, 0, 0)[0]["qty"] == 5  # the save blocks moved: the arrays are read where the table says
     adapter._pockets, adapter.layout = None, type("NoLayout", (), {"POCKETS": None})
     assert adapter._bag(emu, 0, 0) is None
+
+
+def test_find_party_compares_only_the_seven_byte_trainer_name_field():
+    ewram = bytearray(0x1000)
+    mon = bytearray(100)
+    mon[4:8] = b"\x01\x02\x03\x04"
+    mon[0x14:0x1B] = b"ABCDEFG"  # a seven-character name has no terminator in the Pokémon
+    mon[0x1B] = 0  # markings
+    ewram[0x100 : 0x100 + 100] = mon
+    ewram[0xFF] = 1
+    name = b"ABCDEFG\xff"  # the save block's name, terminator included
+    found = gen3_layout.find_party(bytes(ewram), lambda raw: raw[4:8] == b"\x01\x02\x03\x04", name, b"\x01\x02\x03\x04")
+    assert found == (gen3_layout.EWRAM + 0x100, gen3_layout.EWRAM + 0xFF)
