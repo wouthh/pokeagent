@@ -549,10 +549,11 @@ def checksum(data: bytes) -> int:
     return ((total >> 16) + total) & 0xFFFF
 
 
-def find_pockets(ewram: bytes, items: int) -> list[tuple[int, int]] | None:
-    """The bag's pockets as (address, slots), from `gBagPockets` found in a copy of EWRAM: five records of a pointer
+def find_pockets(ewram: bytes, items: int) -> int | None:
+    """The address of `gBagPockets`, found in a copy of EWRAM: five records of a pointer
     into EWRAM and a slot count (and two bytes of padding), whose slot arrays hold only item IDs the ROM names. A hack
-    that enlarges the bag moves the arrays out of the save block, so nothing here assumes where they are."""
+    that enlarges the bag moves the arrays out of the save block, so nothing here assumes where they are. The caller
+    rereads the records, because the arrays move with the save blocks."""
     top = 0x02000000 + len(ewram)
     for at in range(0, len(ewram) - 40, 4):
         records = [struct.unpack_from("<IHH", ewram, at + 8 * i) for i in range(5)]
@@ -561,7 +562,7 @@ def find_pockets(ewram: bytes, items: int) -> list[tuple[int, int]] | None:
         ):
             slots = (struct.unpack_from(f"<{2 * n}H", ewram, p - 0x02000000) for p, n, _ in records)
             if all(max(row[::2]) < items for row in slots):
-                return [(p, n) for p, n, _ in records]
+                return 0x02000000 + at
     return None
 
 
@@ -614,7 +615,7 @@ class Gen3:
         self.sections = tables.pointed_names(rom, found["maps"], counts["maps"], strides["maps"], found["map_at"])
         self.first_section = 0x58 if self.family == "frlg" else 0
         self._last_text = ""
-        self._pockets: list[tuple[int, int]] | None = None  # the bag, found once in EWRAM
+        self._pockets: int | None = None  # the address of the bag's pocket table, found once in EWRAM
         self._scanned = False
         self.map_names = load_map_names(self.family)
         self._behaviours: dict[tuple[int, int], list[int]] = {}
@@ -885,12 +886,13 @@ class Gen3:
             ewram = b"".join(emu.read(0x02000000 + o, 0x10000) for o in range(0, 0x40000, 0x10000))
             self._pockets = find_pockets(ewram, len(self.items))
         if self._pockets:
-            pockets = [
-                (where, size, name)
-                for (where, size), name in zip(self._pockets, POCKET_NAMES[self.family], strict=True)
-            ]
-        else:
+            table = emu.read(self._pockets, 40)
+            records = (struct.unpack_from("<IHH", table, 8 * i) for i in range(5))
+            pockets = [(p, n, name) for (p, n, _), name in zip(records, POCKET_NAMES[self.family], strict=True)]
+        elif self.layout.POCKETS:
             pockets = [(sb1 + offset, size, name) for offset, size, name in self.layout.POCKETS]
+        else:
+            return None
         bag = []
         for where, size, pocket in pockets:
             slots = emu.read(where, 4 * size)
