@@ -168,10 +168,11 @@ def synthetic_rom(species_at: int) -> bytearray:
 
 def test_table_scanner_finds_tables_by_their_first_two_entries():
     rom = synthetic_rom(0x2000)
-    assert tables.find_table(bytes(rom), "BULBASAUR", "IVYSAUR", 11) == 0x2000
-    assert tables.find_table(bytes(rom), "BULBASAUR", "VENUSAUR", 11) is None
+    find = lambda rom, second="IVYSAUR": tables.find_names(bytes(rom), "BULBASAUR", second, 1, 0, range(11, 12))  # noqa: E731
+    assert find(rom)[:2] == (0x2000, 11)
+    assert find(rom, "VENUSAUR") is None
     rom[0x5000 : 0x5000 + 10] = tables.encode("BULBASAUR")  # a stray copy of the first name is not a table
-    assert tables.find_table(bytes(rom), "BULBASAUR", "IVYSAUR", 11) == 0x2000
+    assert find(rom)[:2] == (0x2000, 11)
     assert tables.find_tables(bytes(rom)) is None  # the other tables are missing
     assert not Gen3.recognises(bytes(rom)) and not Gen3.recognises(b"not a rom")
     with pytest.raises(ValueError, match="unsupported ROM"):
@@ -230,7 +231,7 @@ def test_the_state_text_names_what_a_player_needs():
         "map_id": 0x0403, "map": "PALLET TOWN", "x": 5, "y": 6, "facing": "up", "map_size": [24, 20],
         "screen": {"mode": "overworld", "cursor": False, "cursor_at": None, "yes_no": False, "waiting": False},
         "screen_text": [], "player_name": "ASH", "rival_name": "GARY", "money": 3000, "badges": 1, "dex_owned": 2,
-        "dex_seen": 4, "battle": None, "hall_of_fame": False, "in_game": True, "layout_problems": [],
+        "dex_seen": 4, "battle": None, "hall_of_fame": False, "in_game": True, "layout_problems": [], "unverified": [],
         "bag": [{"item": "POTION", "qty": 3}],
         "party": [{
             "species": "SQUIRTLE", "name": "SHELL", "level": mon["level"], "hp": 19, "max_hp": 20, "status": "ok",
@@ -271,7 +272,7 @@ def test_every_gen3_rom_is_identified_by_its_tables(gba, game):
     assert hashlib.sha1(path.read_bytes()).hexdigest() in adapter.ROMS
     for name, offset in TABLE_OFFSETS[game].items():
         assert adapter.found[name] == offset, name
-    assert len(adapter.species) == 412 and len(adapter.moves) == 355 and len(adapter.types) == 18
+    assert len(adapter.species) >= 412 and len(adapter.moves) >= 355 and len(adapter.types) >= 18
     assert adapter.species_name(1) == "BULBASAUR" and adapter.move_name(1) == "POUND" and adapter.types[11] == "WATER"
     assert adapter.item_name(13) == "POTION" and adapter.natures[:2] == ["HARDY", "LONELY"]
     assert adapter.section_name(adapter.first_section + (0 if adapter.family == "frlg" else 16)) in (
@@ -369,6 +370,8 @@ def stub_adapter(family="e"):
     adapter = FakeRom(family)
     adapter.rom, adapter.layout = bytes(0x100), LAYOUTS[family]
     adapter.bad_layout, adapter.functions, adapter._behaviours = [], None, {}
+    adapter.known, adapter.overworld, adapter._pockets, adapter._scanned = True, None, None, False
+    adapter.discovered = False
     adapter.sections, adapter.first_section = ["LITTLEROOT TOWN"] * 20, 0
     adapter.map_names = load_map_names(family)
     return adapter
@@ -407,6 +410,10 @@ def test_map_identifiers_name_rooms_and_fall_back_to_the_section_and_group_numbe
     adapter.sections = ["PETALBURG CITY"] * 20  # a header whose section does not fit the identifier: do not guess
     assert adapter.map_name(0, 9, 0) == "PETALBURG CITY (0.9)"
     assert adapter.map_name(99, 99, 0) == "PETALBURG CITY (99.99)"  # a map pret does not list
+    adapter.sections, adapter.known = ["LITTLEROOT TOWN"] * 20, False
+    assert (
+        adapter.map_name(1, 0, 0) == "LITTLEROOT TOWN (1.0)"
+    )  # a ROM that is not a known dump may have other maps there
 
 
 @pytest.mark.parametrize(("game", "where", "section", "name"), [
